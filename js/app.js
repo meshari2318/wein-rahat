@@ -54,7 +54,7 @@ function icon(id, cls) {
 }
 function catIcon(id) {
   const c = catOf(id);
-  return el("span", { class: "cat__icon", style: `background: var(--cat-${c.id})` }, icon("c-" + c.id));
+  return el("span", { class: "cat__icon", style: `background: color-mix(in oklab, var(--cat-${c.id}) 55%, var(--color-paper-2))` }, icon("c-" + c.id));
 }
 function money(n, opts = {}) {
   const f = opts.whole ? nf0 : nf;
