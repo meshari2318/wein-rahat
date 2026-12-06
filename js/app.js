@@ -1,0 +1,704 @@
+import { openStore, isLive, cleanAmount } from "./store.js";
+
+/* ------------------------------------------------------------ constants */
+
+const CATS = [
+  { id: "food", name: "مطاعم وكافيهات" },
+  { id: "delivery", name: "توصيل" },
+  { id: "grocery", name: "مقاضي البيت" },
+  { id: "fuel", name: "بنزين ومشاوير" },
+  { id: "shopping", name: "تسوّق" },
+  { id: "bills", name: "فواتير" },
+  { id: "kids", name: "الأطفال" },
+  { id: "other", name: "أشياء ثانية" },
+];
+const CAT = Object.fromEntries(CATS.map((c) => [c.id, c]));
+const catOf = (id) => CAT[id] || CAT.other;
+
+const nf = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const dayFmt = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long" });
+const monthFmt = new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { month: "long" });
+
+/* -------------------------------------------------------------- helpers */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+// Builds DOM nodes. Strings become text nodes, so user data is never parsed as markup.
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "style") node.setAttribute("style", v);
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "dataset") Object.assign(node.dataset, v);
+    else if (v === true) node.setAttribute(k, "");
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+function icon(id, cls) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  if (cls) svg.setAttribute("class", cls);
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#" + id);
+  svg.append(use);
+  return svg;
+}
+function catIcon(id) {
+  const c = catOf(id);
+  return el("span", { class: "cat__icon", style: `background: var(--cat-${c.id})` }, icon("c-" + c.id));
+}
+function money(n, opts = {}) {
+  const f = opts.whole ? nf0 : nf;
+  return el("span", { class: "money" }, el("span", { class: "num" }, f.format(n)), el("span", { class: "cur" }, "ر.س"));
+}
+const moneyText = (n) => `${nf0.format(n)} ر.س`;
+const pct = (n) => `${Math.round(n)}٪`;
+const initial = (name) => (name || "؟").trim().charAt(0);
+
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const daysIn = (y, m) => new Date(y, m + 1, 0).getDate();
+function monthInfo(offset = 0) {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+  const y = first.getFullYear(), m = first.getMonth();
+  return { y, m, key: `${y}-${pad(m + 1)}`, days: daysIn(y, m), name: monthFmt.format(first) };
+}
+const sum = (list) => list.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+
+/* ---------------------------------------------------------------- state */
+
+const S = {
+  store: null,
+  profile: null,
+  budgetId: null,
+  budget: null,
+  members: [],
+  tx: [],
+  loaded: { budget: false, members: false, tx: false },
+  error: null,
+  unsub: [],
+  pendingDelete: new Map(), // id -> timer
+  listFilter: { month: 0, cat: null, who: "" },
+};
+const main = $("#main");
+const me = () => S.store?.uid;
+const memberName = (uid, fallback) => S.members.find((m) => m.id === uid)?.name || fallback || "واحد من العائلة";
+const visibleTx = () => S.tx.filter((t) => !S.pendingDelete.has(t.id));
+const txIn = (key) => visibleTx().filter((t) => t.date.startsWith(key));
+
+/* --------------------------------------------------------------- toasts */
+
+let toastTimer;
+function toast(text, action, ms = 4000) {
+  const box = $("#toast");
+  clearTimeout(toastTimer);
+  box.replaceChildren(el("span", {}, text));
+  if (action) box.append(el("button", { type: "button", onclick: () => { hideToast(); action.fn(); } }, action.label));
+  box.hidden = false;
+  toastTimer = setTimeout(hideToast, ms);
+}
+function hideToast() { $("#toast").hidden = true; }
+
+/* ------------------------------------------------------------- routing */
+
+const route = () => (["home", "list", "family"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "home");
+window.addEventListener("hashchange", () => { render(); main.focus({ preventScroll: true }); window.scrollTo(0, 0); });
+
+function setNav() {
+  const r = route();
+  document.querySelectorAll(".tab[data-route]").forEach((a) => {
+    if (a.dataset.route === r) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+}
+
+/* ---------------------------------------------------------------- boot */
+
+async function boot() {
+  $("#demoBar").hidden = isLive;
+  const params = new URLSearchParams(location.search);
+  if (params.get("join") && params.get("k")) {
+    try { sessionStorage.setItem("weinrahat.join", JSON.stringify({ bid: params.get("join"), code: params.get("k") })); } catch {}
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  try {
+    S.store = await openStore();
+    S.profile = await S.store.getProfile();
+  } catch (e) {
+    console.error(e);
+    main.replaceChildren(el("section", { class: "boot" },
+      el("p", {}, "ما قدرنا نفتح الميزانية. تأكد من الإنترنت وجرّب مرة ثانية."),
+      el("button", { class: "btn btn--primary", type: "button", onclick: () => location.reload() }, "جرّب مرة ثانية")));
+    return;
+  }
+  $("#topbar").hidden = false;
+
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem("weinrahat.join")); } catch {}
+  if (pending && pending.bid !== S.profile?.budgetId) return renderJoin(pending);
+  if (S.profile?.budgetId) return openBudget(S.profile.budgetId);
+  renderWelcome();
+}
+
+function openBudget(bid) {
+  S.unsub.forEach((u) => u && u());
+  S.budgetId = bid;
+  S.loaded = { budget: false, members: false, tx: false };
+  S.error = null;
+  const onErr = (e) => {
+    console.error(e);
+    if (e?.code === "permission-denied") {
+      S.unsub.forEach((u) => u && u());
+      S.budgetId = null;
+      S.store.saveProfile({ budgetId: null }).catch(() => {});
+      return renderWelcome("ما عاد عندك وصول لهذي الميزانية. اطلب رابط دعوة جديد، أو سوّ ميزانية جديدة.");
+    }
+    S.error = "انقطع الاتصال، والأرقام اللي تشوفها ممكن تكون قديمة.";
+    render();
+  };
+  const from = `${monthInfo(-1).key}-01`;
+  S.unsub = [
+    S.store.watchBudget(bid, (b) => {
+      if (!b) return onErr({ code: "permission-denied" });
+      S.budget = b; S.loaded.budget = true; S.error = null;
+      $("#budgetName").textContent = b.name;
+      render();
+    }, onErr),
+    S.store.watchMembers(bid, (m) => { S.members = m; S.loaded.members = true; render(); }, onErr),
+    S.store.watchTx(bid, from, (t) => { S.tx = t; S.loaded.tx = true; S.error = null; render(); }, onErr),
+  ];
+  $(".tabs").hidden = false;
+  render();
+}
+
+/* ------------------------------------------------------------- welcome */
+
+function renderWelcome(message) {
+  $(".tabs").hidden = true;
+  $("#budgetName").textContent = "";
+  const nameIn = el("input", { class: "input", id: "w-name", name: "name", autocomplete: "given-name", maxlength: "40", required: true, value: S.profile?.name || "" });
+  const limitIn = el("input", { class: "input num", id: "w-limit", name: "limit", inputmode: "numeric", placeholder: "0", required: true, "aria-describedby": "w-limit-hint" });
+  const errName = el("p", { class: "err", id: "w-name-err", hidden: true });
+  const errLimit = el("p", { class: "err", id: "w-limit-err", hidden: true });
+  const submit = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "سوّ الميزانية");
+
+  const form = el("form", { class: "card form", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const name = nameIn.value.trim();
+    const limit = cleanAmount(limitIn.value.replace(/[,٬\s]/g, "").replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+    errName.hidden = !!name; nameIn.setAttribute("aria-invalid", String(!name));
+    errName.textContent = "اكتب اسمك عشان العائلة تعرف مين سجّل.";
+    errLimit.hidden = !!limit; limitIn.setAttribute("aria-invalid", String(!limit));
+    errLimit.textContent = "اكتب ميزانية الشهر بالأرقام، مثل 8000.";
+    if (!name) return nameIn.focus();
+    if (!limit) return limitIn.focus();
+    submit.disabled = true; submit.textContent = "لحظة…";
+    try {
+      const bid = await S.store.createBudget({ name: `بيت ${name}`, monthlyLimit: limit, myName: name });
+      S.profile = { ...(S.profile || {}), name, budgetId: bid };
+      location.hash = "#home";
+      openBudget(bid);
+      toast(isLive ? "جاهزة. أرسل رابط الدعوة للعائلة من صفحة «العائلة»." : "جاهزة. حطينا أمثلة عشان تشوف الشكل.");
+    } catch (err) {
+      console.error(err);
+      submit.disabled = false; submit.textContent = "سوّ الميزانية";
+      toast("ما انحفظت. تأكد من الإنترنت وجرّب مرة ثانية.");
+    }
+  } },
+    el("h2", {}, "خلونا نبدأ"),
+    message ? el("p", { class: "err" }, message) : null,
+    el("div", { class: "field" }, el("label", { for: "w-name" }, "اسمك"), nameIn, errName),
+    el("div", { class: "field" },
+      el("label", { for: "w-limit" }, "كم تبون تصرفون بالشهر؟"),
+      el("div", { class: "amount-wrap" }, limitIn, el("span", { class: "unit" }, "ر.س")),
+      el("div", { class: "seg", role: "group", "aria-label": "مبالغ مقترحة" }, [5000, 8000, 12000, 15000].map((v) =>
+        el("button", { class: "chip", type: "button", onclick: () => { limitIn.value = String(v); limitIn.focus(); } }, nf0.format(v)))),
+      el("p", { class: "hint", id: "w-limit-hint" }, "نقسمها على أيام الشهر، ونقول لكم كل يوم كم تقدرون تصرفون. تقدرون تغيّرونها بعدين."),
+      errLimit),
+    submit,
+  );
+
+  main.replaceChildren(el("section", { class: "welcome" },
+    el("div", {},
+      el("h1", {}, "اعرفوا وين تروح فلوس البيت."),
+      el("p", { class: "lead" }, "كل واحد بالبيت يسجّل مصروفه من جواله بثواني. وكل يوم تعرفون كم باقي لكم، ووين راحت الفلوس."),
+    ),
+    form,
+  ));
+}
+
+/* ---------------------------------------------------------------- join */
+
+function renderJoin({ bid, code }) {
+  $(".tabs").hidden = true;
+  const nameIn = el("input", { class: "input", id: "j-name", autocomplete: "given-name", maxlength: "40", required: true, value: S.profile?.name || "" });
+  const err = el("p", { class: "err", hidden: true });
+  const submit = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "انضم للميزانية");
+  const clearInvite = () => { try { sessionStorage.removeItem("weinrahat.join"); } catch {} };
+
+  const form = el("form", { class: "card form", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const name = nameIn.value.trim();
+    if (!name) { err.hidden = false; err.textContent = "اكتب اسمك عشان العائلة تعرف مين سجّل."; nameIn.setAttribute("aria-invalid", "true"); return nameIn.focus(); }
+    submit.disabled = true; submit.textContent = "لحظة…";
+    try {
+      await S.store.joinBudget(bid, code, name);
+      clearInvite();
+      S.profile = { ...(S.profile || {}), name, budgetId: bid };
+      location.hash = "#home";
+      openBudget(bid);
+      toast("انضميت. أي مصروف تسجّله يظهر للكل.");
+    } catch (ex) {
+      console.error(ex);
+      submit.disabled = false; submit.textContent = "انضم للميزانية";
+      err.hidden = false;
+      err.textContent = ex?.message === "demo-join"
+        ? "الانضمام بالرابط يشتغل بعد ربط الموقع بـ Firebase. الخطوات في docs/setup.md."
+        : "الرابط ما يشتغل. اطلب من اللي أرسله رابط جديد من صفحة «العائلة».";
+    }
+  } },
+    el("h2", {}, "انضم لميزانية العائلة"),
+    el("p", { class: "muted" }, "بعد ما تنضم، تشوف مصاريف البيت وتقدر تضيف مصاريفك."),
+    el("div", { class: "field" }, el("label", { for: "j-name" }, "اسمك"), nameIn, err),
+    submit,
+    el("button", { class: "btn btn--quiet", type: "button", onclick: () => { clearInvite(); S.profile?.budgetId ? openBudget(S.profile.budgetId) : renderWelcome(); } }, "لا، رجعني"),
+  );
+  main.replaceChildren(el("section", { class: "welcome" },
+    el("div", {}, el("h1", {}, "وصلتك دعوة."), el("p", { class: "lead" }, "أحد من عائلتك يبيك تسجّل مصاريفك معهم في ميزانية وحدة.")),
+    form));
+}
+
+/* -------------------------------------------------------------- render */
+
+function render() {
+  if (!S.budgetId) return;
+  setNav();
+  const ready = S.loaded.budget && S.loaded.tx && S.loaded.members;
+  if (!ready) {
+    main.replaceChildren(el("div", { class: "stack-page", "aria-busy": "true", "aria-label": "جاري التحميل" },
+      el("div", { class: "skel skel--hero" }), el("div", { class: "skel" }), el("div", { class: "skel" })));
+    return;
+  }
+  const r = route();
+  const view = r === "list" ? viewList() : r === "family" ? viewFamily() : viewHome();
+  main.replaceChildren(...(S.error ? [errorBar(), view] : [view]));
+}
+
+function errorBar() {
+  return el("div", { class: "alert", role: "alert", style: "margin-bottom: var(--space-md)" },
+    el("span", {}, S.error),
+    el("button", { class: "btn", type: "button", onclick: () => openBudget(S.budgetId) }, "حدّث"));
+}
+
+/* ---------------------------------------------------------------- home */
+
+function computeMonth() {
+  const now = new Date();
+  const cur = monthInfo(0), prev = monthInfo(-1);
+  const today = ymd(now);
+  const day = now.getDate();
+  const list = txIn(cur.key);
+  const prevList = txIn(prev.key);
+  const limit = Number(S.budget.monthlyLimit) || 0;
+  const spentToday = sum(list.filter((t) => t.date === today));
+  const spentMonth = sum(list);
+  const spentBefore = spentMonth - spentToday - sum(list.filter((t) => t.date > today));
+  const daysLeft = cur.days - day + 1;
+  const leftMonthBeforeToday = limit - spentBefore;
+  const allowance = Math.max(0, leftMonthBeforeToday / daysLeft);
+  const prevSamePoint = sum(prevList.filter((t) => Number(t.date.slice(8)) <= day));
+  return { cur, prev, today, day, list, prevList, limit, spentToday, spentMonth, daysLeft, allowance, leftMonthBeforeToday, prevSamePoint };
+}
+
+function viewHome() {
+  const M = computeMonth();
+  return el("div", { class: "stack-page" },
+    heroCard(M),
+    whereTile(M),
+    daysTile(M),
+    recentTile(M),
+  );
+}
+
+const daysWord = (n) => (n === 1 ? "يوم" : n === 2 ? "يومين" : n <= 10 ? `${n} أيام` : `${n} يوم`);
+
+function heroCard(M) {
+  const left = M.allowance - M.spentToday;
+  const monthGone = M.leftMonthBeforeToday <= 0;
+  const over = monthGone || left < 0;
+  const figure = monthGone ? M.spentMonth - M.limit : Math.abs(left);
+  const todayRatio = M.allowance > 0 ? Math.min(1, M.spentToday / M.allowance) : 1;
+  const monthRatio = Math.min(1, M.spentMonth / (M.limit || 1));
+  const rest = M.limit - M.spentMonth;
+  return el("section", { class: `card hero${over ? " hero--over" : ""}`, "aria-labelledby": "hero-h" },
+    el("p", { class: "hero__date" }, dayFmt.format(new Date())),
+    el("h1", { class: "hero__label", id: "hero-h" },
+      monthGone ? "تعدّيتوا ميزانية الشهر بـ" : over ? "زدتوا اليوم عن المسموح بـ" : "تقدرون تصرفون اليوم"),
+    el("p", { class: "hero__fig" }, money(figure, { whole: true })),
+    el("div", { class: `meter${over ? " meter--over" : ""}`, role: "img", "aria-label": `صرفتوا اليوم ${moneyText(M.spentToday)} من ${moneyText(M.allowance)}` },
+      el("span", { style: `transform: scaleX(${todayRatio})` })),
+    el("p", { class: "hero__sub" },
+      el("span", {}, "صرفتوا اليوم ", money(M.spentToday, { whole: true })),
+      el("span", {}, "المسموح ", money(M.allowance, { whole: true }))),
+    el("div", { class: "hero__month" },
+      el("p", { class: "hero__sub" },
+        el("span", {}, `شهر ${M.cur.name}: `, money(M.spentMonth, { whole: true }), el("span", { class: "soft" }, ` من ${nf0.format(M.limit)}`)),
+        el("span", { class: "soft" }, rest >= 0 ? `باقي ${moneyText(rest)} لـ ${daysWord(M.daysLeft)}` : `زيادة ${moneyText(-rest)}`)),
+      el("div", { class: `meter meter--thin${rest < 0 ? " meter--over" : ""}`, role: "img", "aria-label": `صرفتوا ${pct(monthRatio * 100)} من ميزانية الشهر` },
+        el("span", { style: `transform: scaleX(${monthRatio})` }))),
+    el("button", { class: "btn btn--primary btn--block btn--big", type: "button", onclick: openAdd }, icon("i-plus"), "أضف مصروف"),
+  );
+}
+
+function byCat(list) {
+  const map = new Map();
+  for (const t of list) map.set(catOf(t.cat).id, (map.get(catOf(t.cat).id) || 0) + Number(t.amount));
+  return map;
+}
+
+function whereTile(M) {
+  const head = el("div", { class: "tile__head" }, el("h2", { id: "where-h" }, "وين راحت؟"), el("span", { class: "soft small" }, `من أول ${M.cur.name}`));
+  if (!M.list.length) {
+    return el("section", { class: "tile", "aria-labelledby": "where-h" }, head,
+      el("div", { class: "empty" },
+        el("p", {}, "لسا ما سجلتوا شي هالشهر. أول ما تسجلون، يبان هنا وين يروح كل ريال."),
+        el("button", { class: "btn", type: "button", onclick: openAdd }, icon("i-plus"), "سجّل أول مصروف")));
+  }
+  const cur = byCat(M.list);
+  const prevSame = byCat(M.prevList.filter((t) => Number(t.date.slice(8)) <= M.day));
+  const rows = [...cur.entries()].sort((a, b) => b[1] - a[1]);
+  const total = M.spentMonth;
+
+  // One plain sentence about the category that grew most against last month.
+  const grew = rows
+    .map(([id, amt]) => ({ id, amt, prev: prevSame.get(id) || 0 }))
+    .filter((r) => r.prev > 0 && r.amt - r.prev >= 100 && (r.amt - r.prev) / r.prev >= 0.25)
+    .sort((a, b) => (b.amt - b.prev) - (a.amt - a.prev))[0];
+  const [topId, topAmt] = rows[0];
+  const insight = grew
+    ? `«${catOf(grew.id).name}» زاد ${moneyText(grew.amt - grew.prev)} عن ${M.prev.name} لنفس اليوم.`
+    : `«${catOf(topId).name}» أكثر شي صرفتوا عليه، ${pct((topAmt / total) * 100)} من مصروف الشهر.`;
+
+  return el("section", { class: "tile", "aria-labelledby": "where-h" }, head,
+    el("p", { class: "insight" }, insight),
+    el("div", { class: "split", "aria-hidden": "true" }, rows.map(([id, amt]) =>
+      el("span", { style: `flex-grow: ${amt}; background: var(--cat-${id})` }))),
+    el("ul", { class: "cats" }, rows.map(([id, amt]) => el("li", { class: "cat" },
+      catIcon(id),
+      el("span", { class: "cat__name" }, catOf(id).name),
+      el("span", { class: "cat__pct num" }, pct((amt / total) * 100)),
+      el("span", { class: "cat__amt" }, money(amt, { whole: true }))))),
+  );
+}
+
+function daysTile(M) {
+  const N = 14;
+  const line = M.limit / M.cur.days;
+  const days = [];
+  const perDate = new Map();
+  for (const t of [...M.list, ...M.prevList]) perDate.set(t.date, (perDate.get(t.date) || 0) + Number(t.amount));
+  for (let i = N - 1; i >= 0; i--) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    days.push({ d, v: perDate.get(ymd(d)) || 0, today: i === 0 });
+  }
+  const top = Math.max(line * 1.3, ...days.map((x) => x.v)) || 1;
+  const over = days.filter((x) => !x.today && x.v > line).length;
+  const readout = el("p", { class: "daily__readout", "aria-live": "polite" }, "اضغط على أي يوم تشوف كم صرفتوا فيه.");
+  const show = (x) => readout.replaceChildren(`${dayFmt.format(x.d)}: `, money(x.v, { whole: true }),
+    x.v > line ? el("span", { class: "soft" }, `، فوق الحد بـ ${moneyText(x.v - line)}`) : "");
+  return el("section", { class: "tile", "aria-labelledby": "days-h" },
+    el("div", { class: "tile__head" },
+      el("h2", { id: "days-h" }, "آخر أسبوعين"),
+      el("span", { class: "soft small" }, over ? `${daysWord(over)} فوق الحد` : "ولا يوم فوق الحد")),
+    el("div", { class: "daily" },
+      el("div", { class: "daily__plot" },
+        days.map((x) => el("button", {
+          class: `daily__bar${x.today ? " daily__bar--today" : x.v > line ? " daily__bar--over" : ""}`, type: "button",
+          "aria-label": `${dayFmt.format(x.d)}: ${moneyText(x.v)}`, onclick: () => show(x), onfocus: () => show(x), onmouseenter: () => show(x) },
+          el("span", { style: `height: 100%; transform: scaleY(${Math.max(x.v > 0 ? 0.03 : 0, x.v / top)})` }))),
+        el("span", { class: "daily__line", style: `bottom: ${(line / top) * 100}%` })),
+      el("div", { class: "daily__axis", "aria-hidden": "true" },
+        el("span", {}, "قبل أسبوعين"), el("span", {}, "اليوم")),
+      readout,
+      el("p", { class: "legend" },
+        el("span", {}, el("i", { class: "legend__line" }), `الحد اليومي ${moneyText(line)}`),
+        el("span", {}, el("i", { style: "background: var(--color-over)" }), "فوق الحد"),
+        el("span", {}, el("i", { style: "background: var(--color-accent)" }), "اليوم"))),
+  );
+}
+
+function recentTile(M) {
+  const items = [...M.list].sort(sortTx).slice(0, 5);
+  return el("section", { class: "tile", "aria-labelledby": "recent-h" },
+    el("div", { class: "tile__head" }, el("h2", { id: "recent-h" }, "آخر المصاريف"), el("a", { href: "#list", class: "link small" }, "الكل")),
+    items.length ? el("ul", { class: "txs" }, items.map((t) => txRow(t, true)))
+      : el("div", { class: "empty" }, el("p", {}, "ما فيه مصاريف هالشهر لين الحين.")),
+  );
+}
+
+const sortTx = (a, b) => (a.date === b.date ? (tsOf(b) - tsOf(a)) : a.date < b.date ? 1 : -1);
+function tsOf(t) { const c = t.createdAt; return typeof c === "number" ? c : c?.toMillis ? c.toMillis() : Date.now(); }
+
+function txRow(t, withDay) {
+  const who = memberName(t.byUid, t.byName);
+  const meta = [withDay ? dayFmt.format(parseYmd(t.date)) : null, who].filter(Boolean).join("، ");
+  return el("li", { class: "tx" },
+    catIcon(t.cat),
+    el("span", { class: "tx__main" },
+      el("span", { class: "tx__title" }, t.note || catOf(t.cat).name),
+      el("span", { class: "tx__meta" }, t.note ? `${catOf(t.cat).name}، ${meta}` : meta, t.demo ? el("span", { class: "demo-tag" }, " (مثال)") : null)),
+    el("span", { class: "tx__amt" }, money(t.amount)),
+    el("button", { class: "icon-btn", type: "button", "aria-label": `احذف ${t.note || catOf(t.cat).name} ${moneyText(t.amount)}`, onclick: () => removeTx(t) }, icon("i-trash")));
+}
+
+function removeTx(t) {
+  // Hide now, delete after the undo window closes.
+  for (const [id, timer] of S.pendingDelete) { clearTimeout(timer); commitDelete(id); }
+  const timer = setTimeout(() => commitDelete(t.id), 5000);
+  S.pendingDelete.set(t.id, timer);
+  render();
+  toast(`انحذف ${moneyText(t.amount)}`, { label: "تراجع", fn: () => { clearTimeout(S.pendingDelete.get(t.id)); S.pendingDelete.delete(t.id); render(); } }, 5000);
+}
+function commitDelete(id) {
+  if (!S.pendingDelete.has(id)) return;
+  S.pendingDelete.delete(id);
+  S.store.deleteTx(S.budgetId, id).catch((e) => { console.error(e); toast("ما قدرنا نحذفه. جرّب مرة ثانية."); render(); });
+}
+window.addEventListener("pagehide", () => { for (const [id, timer] of S.pendingDelete) { clearTimeout(timer); commitDelete(id); } });
+
+/* ---------------------------------------------------------------- list */
+
+function viewList() {
+  const F = S.listFilter;
+  const mi = monthInfo(F.month);
+  let list = txIn(mi.key);
+  const usedCats = [...new Set(list.map((t) => catOf(t.cat).id))];
+  if (F.cat) list = list.filter((t) => catOf(t.cat).id === F.cat);
+  if (F.who) list = list.filter((t) => t.byUid === F.who);
+  list.sort(sortTx);
+
+  const groups = new Map();
+  for (const t of list) { if (!groups.has(t.date)) groups.set(t.date, []); groups.get(t.date).push(t); }
+  const set = (patch) => { Object.assign(S.listFilter, patch); render(); };
+
+  const whoSel = el("select", { class: "select", id: "f-who", onchange: (e) => set({ who: e.target.value }) },
+    el("option", { value: "" }, "الكل"),
+    S.members.map((m) => el("option", { value: m.id, selected: F.who === m.id }, m.id === me() ? `${m.name} (أنت)` : m.name)));
+
+  return el("div", { class: "stack-page" },
+    el("section", { class: "tile", "aria-labelledby": "list-h" },
+      el("div", { class: "tile__head" },
+        el("h1", { id: "list-h", style: "font-size: var(--text-2xl)" }, "المصاريف"),
+        el("div", { class: "filters", role: "group", "aria-label": "الشهر" },
+          [[0, `${monthInfo(0).name} (هالشهر)`], [-1, monthInfo(-1).name]].map(([v, label]) =>
+            el("button", { class: "chip", type: "button", "aria-pressed": String(F.month === v), onclick: () => set({ month: v, cat: null }) }, label)))),
+      el("div", { class: "filters", role: "group", "aria-label": "النوع" },
+        el("button", { class: "chip", type: "button", "aria-pressed": String(!F.cat), onclick: () => set({ cat: null }) }, "كل الأنواع"),
+        CATS.filter((c) => usedCats.includes(c.id)).map((c) =>
+          el("button", { class: "chip", type: "button", "aria-pressed": String(F.cat === c.id), onclick: () => set({ cat: F.cat === c.id ? null : c.id }) }, icon("c-" + c.id), c.name))),
+      el("div", { class: "seg" }, el("label", { for: "f-who", class: "small", style: "font-weight:700" }, "مين سجّل"), whoSel),
+      el("div", { class: "total-line" },
+        el("span", { class: "muted" }, `${list.length} ${list.length > 2 && list.length <= 10 ? "مصاريف" : "مصروف"}`),
+        el("b", {}, money(sum(list), { whole: true }))),
+      list.length
+        ? el("div", {}, [...groups.entries()].map(([date, items]) => el("section", { class: "day-group" },
+            el("h2", { class: "day-head" }, el("span", {}, dayFmt.format(parseYmd(date))), el("span", {}, money(sum(items), { whole: true }))),
+            el("ul", { class: "txs" }, items.map((t) => txRow(t, false))))))
+        : el("div", { class: "empty" },
+            el("p", {}, F.cat || F.who ? "ما فيه مصاريف بهذا الاختيار." : `ما فيه مصاريف مسجلة في ${mi.name}.`),
+            F.cat || F.who ? el("button", { class: "btn", type: "button", onclick: () => set({ cat: null, who: "" }) }, "اعرض الكل")
+              : el("button", { class: "btn btn--primary", type: "button", onclick: openAdd }, icon("i-plus"), "أضف مصروف"))),
+  );
+}
+
+/* -------------------------------------------------------------- family */
+
+function membersTile() {
+  const cur = monthInfo(0);
+  const list = txIn(cur.key);
+  const totals = new Map(S.members.map((m) => [m.id, 0]));
+  for (const t of list) totals.set(t.byUid, (totals.get(t.byUid) || 0) + Number(t.amount));
+  const rows = [...totals.entries()].sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  const nameFor = (uid) => memberName(uid, list.find((t) => t.byUid === uid)?.byName);
+  return el("section", { class: "tile", "aria-labelledby": "mem-h" },
+    el("div", { class: "tile__head" }, el("h2", { id: "mem-h" }, "مين صرف؟"), el("span", { class: "soft small" }, `شهر ${cur.name}`)),
+    el("ul", { class: "people" }, rows.map(([uid, amt]) => el("li", { class: "person" },
+      el("span", { class: "avatar", "aria-hidden": "true" }, initial(nameFor(uid))),
+      el("span", { class: "cat__name" }, nameFor(uid),
+        uid === me() ? el("span", { class: "me-badge" }, "أنت") : null,
+        uid === S.budget.ownerUid ? el("span", { class: "soft small" }, "سوّى الميزانية") : null),
+      el("span", { class: "cat__amt" }, money(amt, { whole: true })),
+      el("span", { class: "cat__bar", "aria-hidden": "true" }, el("span", { style: `transform: scaleX(${amt / max})` }))))));
+}
+
+function inviteLink() {
+  const u = new URL(location.href);
+  u.hash = ""; u.search = "";
+  u.searchParams.set("join", S.budgetId);
+  u.searchParams.set("k", S.budget.inviteCode);
+  return u.toString();
+}
+
+function viewFamily() {
+  const link = inviteLink();
+  const myName = memberName(me(), S.profile?.name);
+  const waText = `انضم لميزانية البيت «${S.budget.name}» على وين راحت؟ عشان نسجّل مصاريفنا سوا:\n${link}`;
+
+  const copyBtn = el("button", { class: "btn btn--primary", type: "button", onclick: async () => {
+    try { await navigator.clipboard.writeText(link); toast("نسخنا الرابط. أرسله للعائلة."); }
+    catch { const r = document.createRange(); r.selectNodeContents($(".invite__link")); getSelection().removeAllRanges(); getSelection().addRange(r); toast("حددنا الرابط. انسخه من جوالك."); }
+  } }, icon("i-copy"), "انسخ رابط الدعوة");
+
+  // Budget settings form
+  const bName = el("input", { class: "input", id: "b-name", maxlength: "40", value: S.budget.name });
+  const bLimit = el("input", { class: "input num", id: "b-limit", inputmode: "numeric", value: String(S.budget.monthlyLimit) });
+  const bErr = el("p", { class: "err", hidden: true });
+  const budgetForm = el("form", { class: "form", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const name = bName.value.trim();
+    const limit = cleanAmount(bLimit.value.replace(/[,٬\s]/g, ""));
+    if (!name || !limit) { bErr.hidden = false; bErr.textContent = !name ? "اكتب اسم للميزانية." : "اكتب ميزانية الشهر بالأرقام، مثل 8000."; return; }
+    bErr.hidden = true;
+    try { await S.store.updateBudget(S.budgetId, { name, monthlyLimit: limit }); toast("انحفظ."); }
+    catch (ex) { console.error(ex); toast("ما انحفظ. جرّب مرة ثانية."); }
+  } },
+    el("div", { class: "field" }, el("label", { for: "b-name" }, "اسم الميزانية"), bName),
+    el("div", { class: "field" }, el("label", { for: "b-limit" }, "ميزانية الشهر (ر.س)"), bLimit, el("p", { class: "hint" }, "تغييرها يغيّر المسموح لكل يوم من اليوم وطالع.")),
+    bErr,
+    el("div", {}, el("button", { class: "btn", type: "submit" }, "احفظ")));
+
+  // My name
+  const myIn = el("input", { class: "input", id: "me-name", maxlength: "40", value: myName });
+  const meForm = el("form", { class: "form", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const n = myIn.value.trim();
+    if (!n) return myIn.focus();
+    try { await S.store.renameMe(S.budgetId, n); S.profile = { ...S.profile, name: n }; toast("انحفظ اسمك."); }
+    catch (ex) { console.error(ex); toast("ما انحفظ. جرّب مرة ثانية."); }
+  } }, el("div", { class: "field" }, el("label", { for: "me-name" }, "اسمك في الميزانية"), myIn), el("div", {}, el("button", { class: "btn", type: "submit" }, "احفظ الاسم")));
+
+  const leaveBox = el("div", { class: "confirm", hidden: true },
+    el("p", {}, isLive ? "بتطلع من الميزانية وما تشوف مصاريفها. مصاريفك اللي سجلتها تبقى للعائلة. تقدر ترجع برابط دعوة جديد." : "بتنمسح ميزانية التجربة وكل أمثلتها من هذا الجهاز."),
+    el("div", { class: "row-actions" },
+      el("button", { class: "btn btn--danger", type: "button", onclick: async () => {
+        try { S.unsub.forEach((u) => u && u()); await S.store.leaveBudget(S.budgetId); S.budgetId = null; S.profile = { ...S.profile, budgetId: null }; location.hash = ""; renderWelcome(); }
+        catch (ex) { console.error(ex); toast("ما قدرنا. جرّب مرة ثانية."); }
+      } }, "إيه، أطلع"),
+      el("button", { class: "btn btn--quiet", type: "button", onclick: () => { leaveBox.hidden = true; } }, "لا")));
+
+  return el("div", { class: "stack-page" },
+    el("section", { class: "card invite", "aria-labelledby": "inv-h" },
+      el("h1", { id: "inv-h", style: "font-size: var(--text-2xl)" }, "ادعُ العائلة"),
+      el("p", {}, "أرسل هذا الرابط لأي أحد بالبيت. يفتحه، يكتب اسمه، ويصير يشوف الميزانية ويسجّل مصاريفه."),
+      el("p", { class: "invite__link" }, link),
+      el("div", { class: "row-actions" },
+        copyBtn,
+        el("a", { class: "btn", href: `https://wa.me/?text=${encodeURIComponent(waText)}`, target: "_blank", rel: "noopener" }, icon("i-chat"), "أرسل بالواتساب")),
+      isLive ? el("p", { class: "soft small" }, "أي أحد معه الرابط يقدر ينضم، فأرسله لأهل البيت بس.")
+        : el("p", { class: "soft small" }, "في وضع التجربة الرابط ما يشتغل لغيرك. يشتغل بعد ربط Firebase (الخطوات في docs/setup.md).")),
+    membersTile(),
+    el("section", { class: "tile", "aria-labelledby": "set-h" }, el("h2", { id: "set-h" }, "الميزانية"), budgetForm),
+    el("section", { class: "tile", "aria-labelledby": "acc-h" }, el("h2", { id: "acc-h" }, "أنت"), meForm,
+      el("div", {}, el("button", { class: "btn btn--danger", type: "button", onclick: () => { leaveBox.hidden = false; } }, isLive ? "اطلع من الميزانية" : "امسح التجربة وابدأ من جديد")),
+      leaveBox),
+  );
+}
+
+/* ------------------------------------------------------------ add sheet */
+
+let sheet = null, lastFocus = null;
+
+function openAdd() {
+  if (!S.budgetId || sheet) return;
+  lastFocus = document.activeElement;
+  const today = ymd(new Date());
+  const yesterday = ymd(new Date(Date.now() - 864e5));
+  let date = today;
+
+  const amount = el("input", { class: "input num", id: "a-amount", inputmode: "decimal", autocomplete: "off", placeholder: "0", "aria-describedby": "a-amount-err" });
+  const amountErr = el("p", { class: "err", id: "a-amount-err", hidden: true }, "اكتب المبلغ بالأرقام.");
+  const catErr = el("p", { class: "err", id: "a-cat-err", hidden: true }, "اختر وين راح المبلغ.");
+  const note = el("input", { class: "input", id: "a-note", maxlength: "80", placeholder: "مثال: عشاء من البيك" });
+  const dateIn = el("input", { class: "input num", id: "a-date", type: "date", max: today, value: today, style: "max-width: 12rem", onchange: () => { date = dateIn.value || today; syncDate(); } });
+  const dayBtns = [[today, "اليوم"], [yesterday, "أمس"]].map(([v, label]) =>
+    el("button", { class: "chip", type: "button", "aria-pressed": String(date === v), onclick: () => { date = v; dateIn.value = v; syncDate(); } }, label));
+  const syncDate = () => dayBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(date === [today, yesterday][i])));
+  const save = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "احفظ المصروف");
+
+  const form = el("form", { class: "sheet__in", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const raw = amount.value.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[٫]/g, ".").replace(/[,٬\s]/g, "");
+    const amt = cleanAmount(raw);
+    const cat = form.querySelector("input[name=cat]:checked")?.value;
+    amountErr.hidden = !!amt; amount.setAttribute("aria-invalid", String(!amt));
+    catErr.hidden = !!cat;
+    if (!amt) return amount.focus();
+    if (!cat) return form.querySelector("input[name=cat]").focus();
+    save.disabled = true; save.textContent = "لحظة…";
+    const tx = { amount: amt, cat, date, byName: memberName(me(), S.profile?.name) };
+    if (note.value.trim()) tx.note = note.value.trim();
+    try {
+      await S.store.addTx(S.budgetId, tx);
+      closeAdd();
+      toast(`انضاف ${moneyText(amt)} على ${catOf(cat).name}`);
+    } catch (ex) {
+      console.error(ex);
+      save.disabled = false; save.textContent = "احفظ المصروف";
+      toast("ما انحفظ. تأكد من الإنترنت وجرّب مرة ثانية.");
+    }
+  } },
+    el("div", { class: "sheet__head" },
+      el("h2", { id: "add-h", style: "font-size: var(--text-2xl)" }, "مصروف جديد"),
+      el("button", { class: "icon-btn", type: "button", "aria-label": "سكّر", onclick: closeAdd }, icon("i-x"))),
+    el("div", { class: "field" }, el("label", { for: "a-amount" }, "كم؟"),
+      el("div", { class: "amount-wrap" }, amount, el("span", { class: "unit" }, "ر.س")), amountErr),
+    el("fieldset", { class: "field", "aria-describedby": "a-cat-err" }, el("legend", {}, "وين راح؟"),
+      el("div", { class: "cat-pick" }, CATS.map((c) => el("label", {},
+        el("input", { type: "radio", name: "cat", value: c.id }), catIcon(c.id), c.name))), catErr),
+    el("div", { class: "field" }, el("label", { for: "a-note" }, "ملاحظة (اختياري)"), note),
+    el("div", { class: "field" }, el("span", { class: "small", style: "font-weight:700" }, "متى؟"),
+      el("div", { class: "seg" }, dayBtns, el("label", { for: "a-date", class: "visually-hidden" }, "تاريخ ثاني"), dateIn)),
+    save,
+  );
+
+  sheet = el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "add-h", onkeydown: trapKeys }, form);
+  $("#scrim").hidden = false;
+  document.body.append(sheet);
+  document.body.style.overflow = "hidden";
+  amount.focus();
+}
+
+function closeAdd() {
+  if (!sheet) return;
+  sheet.remove(); sheet = null;
+  $("#scrim").hidden = true;
+  document.body.style.overflow = "";
+  lastFocus?.focus?.();
+}
+
+function trapKeys(e) {
+  if (e.key === "Escape") { e.preventDefault(); return closeAdd(); }
+  if (e.key !== "Tab") return;
+  const f = [...sheet.querySelectorAll("button, input, select, textarea, a[href]")].filter((n) => !n.disabled && n.offsetParent !== null);
+  const radios = new Set();
+  const focusables = f.filter((n) => { if (n.type !== "radio") return true; if (radios.has(n.name)) return false; radios.add(n.name); return true; });
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+$("#scrim").addEventListener("click", closeAdd);
+document.addEventListener("click", (e) => { if (e.target.closest("[data-action=add]")) openAdd(); });
+
+boot();
