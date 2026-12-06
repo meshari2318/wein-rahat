@@ -4,7 +4,7 @@
 //
 // Firestore layout
 //   users/{uid}                 { name, budgetId }
-//   budgets/{bid}               { name, monthlyLimit, currency, inviteCode, ownerUid, createdAt }
+//   budgets/{bid}               { name, monthlyLimit, currency, inviteCode, ownerUid, createdAt, cats: [{ id, name, icon, hue, archived }] }
 //   budgets/{bid}/members/{uid} { name, code, joinedAt }
 //   budgets/{bid}/tx/{tid}      { amount, cat, note, date: "YYYY-MM-DD", byUid, byName, createdAt }
 
@@ -83,6 +83,12 @@ async function firebaseStore() {
     async updateBudget(bid, patch) {
       await fs.updateDoc(d("budgets", bid), patch);
     },
+    async addCat(bid, cat) {
+      await fs.updateDoc(d("budgets", bid), { cats: fs.arrayUnion(cat) });
+    },
+    async setCats(bid, cats) {
+      await fs.updateDoc(d("budgets", bid), { cats });
+    },
     watchBudget(bid, cb, onErr) {
       return fs.onSnapshot(d("budgets", bid), (s) => cb(s.exists() ? { id: s.id, ...s.data() } : null), onErr);
     },
@@ -145,6 +151,8 @@ function localStore() {
     async renameMe(bid, name) { b(bid).members[uid].name = name; state.profile.name = name; save(); },
     async leaveBudget(bid) { delete state.budgets[bid]; state.profile.budgetId = null; save(); },
     async updateBudget(bid, patch) { Object.assign(b(bid).info, patch); save(); },
+    async addCat(bid, cat) { b(bid).info = { ...b(bid).info, cats: [...(b(bid).info.cats || []), cat] }; save(); },
+    async setCats(bid, cats) { b(bid).info = { ...b(bid).info, cats }; save(); },
     watchBudget(bid, cb) { return watch(() => cb(b(bid) ? { id: bid, ...b(bid).info } : null)); },
     watchMembers(bid, cb) {
       return watch(() => cb(b(bid) ? Object.entries(b(bid).members).map(([id, m]) => ({ id, name: m.name })) : []));

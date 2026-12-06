@@ -12,8 +12,41 @@ const CATS = [
   { id: "kids", name: "الأطفال" },
   { id: "other", name: "أشياء ثانية" },
 ];
-const CAT = Object.fromEntries(CATS.map((c) => [c.id, c]));
-const catOf = (id) => CAT[id] || CAT.other;
+// Built-in categories use their own icon and colour token.
+const BASE = CATS.map((c) => ({ ...c, icon: c.id, color: `var(--cat-${c.id})` }));
+const BASE_OTHER = BASE.find((c) => c.id === "other");
+
+// Pictures a family can pick for a category they add (symbols c-* in index.html).
+const ICONS = ["flower", "family", "charity", "gifts", "health", "coffee", "food", "delivery", "grocery", "fuel", "car", "travel",
+  "shopping", "salon", "phone", "bills", "rent", "kids", "baby", "book", "pet", "gym", "fun", "game", "tools", "cash", "other"];
+const HUES = [350, 25, 145, 210, 290, 55, 175, 250, 320, 95, 0, 230];
+// One-tap ideas in the "new category" form.
+const IDEAS = [
+  ["ورد", "flower"], ["فلوس للأهل", "family"], ["صدقة", "charity"], ["صيدلية وعلاج", "health"], ["قهوة", "coffee"],
+  ["هدايا", "gifts"], ["صالون وحلاقة", "salon"], ["سفر", "travel"], ["جوالات واشتراكات", "phone"], ["إيجار", "rent"],
+  ["صيانة", "tools"], ["عاملة منزلية", "family"],
+];
+
+// Categories the family added live on the budget document as { id, name, icon, hue, archived }.
+let catCache = { for: undefined, map: null, custom: [] };
+function customCats() {
+  if (catCache.for !== S.budget) {
+    const custom = (Array.isArray(S.budget?.cats) ? S.budget.cats : [])
+      .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
+      .map((c) => {
+        const hue = Number.isFinite(Number(c.hue)) ? Number(c.hue) : 160;
+        return { id: c.id, name: c.name.slice(0, 24), icon: ICONS.includes(c.icon) ? c.icon : "other", hue,
+          color: `oklch(80% 0.075 ${hue})`, archived: c.archived === true, custom: true };
+      });
+    catCache = { for: S.budget, custom, map: new Map([...BASE, ...custom].map((c) => [c.id, c])) };
+  }
+  return catCache.custom;
+}
+const catOf = (id) => { customCats(); return catCache.map.get(id) || BASE_OTHER; };
+// What the add form offers: built-ins, then the family's own, "other" last.
+const pickerCats = () => [...BASE.filter((c) => c !== BASE_OTHER), ...customCats().filter((c) => !c.archived), BASE_OTHER];
+const nextHue = () => HUES[customCats().length % HUES.length];
+const sameName = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
 
 const nf = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -52,9 +85,18 @@ function icon(id, cls) {
   svg.append(use);
   return svg;
 }
-function catIcon(id) {
-  const c = catOf(id);
-  return el("span", { class: "cat__icon", style: `background: color-mix(in oklab, var(--cat-${c.id}) 55%, var(--color-paper-2))` }, icon("c-" + c.id));
+function catIcon(id) { return catBadge(catOf(id)); }
+function catBadge(c) {
+  return el("span", { class: "cat__icon", style: `background: color-mix(in oklab, ${c.color} 55%, var(--color-paper-2))` }, icon("c-" + c.icon));
+}
+// A steady colour per person, so the same name always looks the same.
+function hueOf(uid) { let h = 0; for (const ch of String(uid || "")) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
+function whoTag(uid, name) {
+  const h = hueOf(uid);
+  return el("span", { class: "who" },
+    el("span", { class: "who__dot", "aria-hidden": "true", style: `background: oklch(88% 0.06 ${h}); color: oklch(32% 0.07 ${h})` }, initial(name)),
+    el("span", { class: "visually-hidden" }, "سجّله "),
+    uid === me() ? `${name} (أنت)` : name);
 }
 function money(n, opts = {}) {
   const f = opts.whole ? nf0 : nf;
@@ -393,7 +435,7 @@ function whereTile(M) {
   return el("section", { class: "tile", "aria-labelledby": "where-h" }, head,
     el("p", { class: "insight" }, insight),
     el("div", { class: "split", "aria-hidden": "true" }, rows.map(([id, amt]) =>
-      el("span", { style: `flex-grow: ${amt}; background: var(--cat-${id})` }))),
+      el("span", { style: `flex-grow: ${amt}; background: ${catOf(id).color}` }))),
     el("ul", { class: "cats" }, rows.map(([id, amt]) => el("li", { class: "cat" },
       catIcon(id),
       el("span", { class: "cat__name" }, catOf(id).name),
@@ -451,13 +493,14 @@ const sortTx = (a, b) => (a.date === b.date ? (tsOf(b) - tsOf(a)) : a.date < b.d
 function tsOf(t) { const c = t.createdAt; return typeof c === "number" ? c : c?.toMillis ? c.toMillis() : Date.now(); }
 
 function txRow(t, withDay) {
+  const c = catOf(t.cat);
   const who = memberName(t.byUid, t.byName);
-  const meta = [withDay ? dayFmt.format(parseYmd(t.date)) : null, who].filter(Boolean).join("، ");
+  const meta = [t.note ? c.name : null, withDay ? dayFmt.format(parseYmd(t.date)) : null].filter(Boolean).join("، ");
   return el("li", { class: "tx" },
     catIcon(t.cat),
     el("span", { class: "tx__main" },
-      el("span", { class: "tx__title" }, t.note || catOf(t.cat).name),
-      el("span", { class: "tx__meta" }, t.note ? `${catOf(t.cat).name}، ${meta}` : meta, t.demo ? el("span", { class: "demo-tag" }, " (مثال)") : null)),
+      el("span", { class: "tx__title" }, t.note || c.name),
+      el("span", { class: "tx__meta" }, whoTag(t.byUid, who), meta ? el("span", {}, meta) : null, t.demo ? el("span", { class: "demo-tag" }, "(مثال)") : null)),
     el("span", { class: "tx__amt" }, money(t.amount)),
     el("button", { class: "icon-btn", type: "button", "aria-label": `احذف ${t.note || catOf(t.cat).name} ${moneyText(t.amount)}`, onclick: () => removeTx(t) }, icon("i-trash")));
 }
@@ -505,8 +548,8 @@ function viewList() {
             el("button", { class: "chip", type: "button", "aria-pressed": String(F.month === v), onclick: () => set({ month: v, cat: null }) }, label)))),
       el("div", { class: "filters", role: "group", "aria-label": "النوع" },
         el("button", { class: "chip", type: "button", "aria-pressed": String(!F.cat), onclick: () => set({ cat: null }) }, "كل الأنواع"),
-        CATS.filter((c) => usedCats.includes(c.id)).map((c) =>
-          el("button", { class: "chip", type: "button", "aria-pressed": String(F.cat === c.id), onclick: () => set({ cat: F.cat === c.id ? null : c.id }) }, icon("c-" + c.id), c.name))),
+        usedCats.map(catOf).map((c) =>
+          el("button", { class: "chip", type: "button", "aria-pressed": String(F.cat === c.id), onclick: () => set({ cat: F.cat === c.id ? null : c.id }) }, icon("c-" + c.icon), c.name))),
       el("div", { class: "seg" }, el("label", { for: "f-who", class: "small", style: "font-weight:700" }, "مين سجّل"), whoSel),
       el("div", { class: "total-line" },
         el("span", { class: "muted" }, `${list.length} ${list.length > 2 && list.length <= 10 ? "مصاريف" : "مصروف"}`),
@@ -535,7 +578,7 @@ function membersTile() {
   return el("section", { class: "tile", "aria-labelledby": "mem-h" },
     el("div", { class: "tile__head" }, el("h2", { id: "mem-h" }, "مين صرف؟"), el("span", { class: "soft small" }, `شهر ${cur.name}`)),
     el("ul", { class: "people" }, rows.map(([uid, amt]) => el("li", { class: "person" },
-      el("span", { class: "avatar", "aria-hidden": "true" }, initial(nameFor(uid))),
+      el("span", { class: "avatar", "aria-hidden": "true", style: `background: oklch(88% 0.06 ${hueOf(uid)}); color: oklch(32% 0.07 ${hueOf(uid)})` }, initial(nameFor(uid))),
       el("span", { class: "cat__name" }, nameFor(uid),
         uid === me() ? el("span", { class: "me-badge" }, "أنت") : null,
         uid === S.budget.ownerUid ? el("span", { class: "soft small" }, "سوّى الميزانية") : null),
@@ -609,6 +652,7 @@ function viewFamily() {
       isLive ? el("p", { class: "soft small" }, "أي أحد معه الرابط يقدر ينضم، فأرسله لأهل البيت بس.")
         : el("p", { class: "soft small" }, "في وضع التجربة الرابط ما يشتغل لغيرك. يشتغل بعد ربط Firebase (الخطوات في docs/setup.md).")),
     membersTile(),
+    catsTile(),
     el("section", { class: "tile", "aria-labelledby": "set-h" }, el("h2", { id: "set-h" }, "الميزانية"), budgetForm),
     el("section", { class: "tile", "aria-labelledby": "acc-h" }, el("h2", { id: "acc-h" }, "أنت"), meForm,
       el("div", {}, el("button", { class: "btn", type: "button", onclick: () => { location.hash = "#home"; setTimeout(startTour, 300); } }, "شرح التطبيق مرة ثانية")),
@@ -701,6 +745,95 @@ function endTour() {
   window.scrollTo({ top: 0 });
 }
 
+/* ------------------------------------------------------- category editor */
+
+// Form for a new category: a name and a picture. Used inside a sheet.
+function catEditor(onSaved, onCancel) {
+  const hue = nextHue();
+  let pic = "flower";
+  const nameIn = el("input", { class: "input", id: "c-name", maxlength: "24", autocomplete: "off", placeholder: "مثال: ورد", "aria-describedby": "c-err" });
+  const err = el("p", { class: "err", id: "c-err", hidden: true });
+  const prevIcon = el("span", { class: "cat__icon cat__icon--big", style: `background: oklch(80% 0.075 ${hue})` }, icon("c-" + pic));
+  const prevName = el("span", { class: "cat-preview__name" }, "اسم النوع");
+  const syncPreview = () => {
+    prevIcon.replaceChildren(icon("c-" + pic));
+    prevName.textContent = nameIn.value.trim() || "اسم النوع";
+  };
+  nameIn.addEventListener("input", syncPreview);
+  const taken = (n) => [...BASE, ...customCats().filter((c) => !c.archived)].some((c) => sameName(c.name, n));
+
+  const pics = el("div", { class: "pic-pick", role: "radiogroup", "aria-label": "صورة النوع" }, ICONS.map((id, i) => el("label", {},
+    el("input", { type: "radio", name: "pic", value: id, checked: id === pic, "aria-label": `صورة ${i + 1}`, onchange: () => { pic = id; syncPreview(); } }),
+    el("span", { class: "cat__icon", style: `background: color-mix(in oklab, oklch(80% 0.075 ${hue}) 55%, var(--color-paper-2))` }, icon("c-" + id)))));
+  const setPic = (id) => { pic = id; const r = pics.querySelector(`input[value="${id}"]`); if (r) r.checked = true; syncPreview(); };
+
+  const ideas = IDEAS.filter(([n]) => !taken(n));
+  const save = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "أضف النوع");
+
+  return el("form", { class: "sheet__in", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    const name = nameIn.value.replace(/\s+/g, " ").trim();
+    err.hidden = true;
+    if (!name) { err.hidden = false; err.textContent = "اكتب اسم للنوع، مثل «ورد»."; return nameIn.focus(); }
+    if (taken(name)) { err.hidden = false; err.textContent = "هذا النوع موجود. اختره من القائمة."; return nameIn.focus(); }
+    save.disabled = true; save.textContent = "لحظة…";
+    const cat = { id: "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, icon: pic, hue };
+    try {
+      await S.store.addCat(S.budgetId, cat);
+      toast(`انضاف نوع «${name}» للعائلة كلها.`);
+      onSaved({ ...cat, color: `oklch(80% 0.075 ${hue})`, custom: true });
+    } catch (ex) {
+      console.error(ex);
+      save.disabled = false; save.textContent = "أضف النوع";
+      err.hidden = false; err.textContent = "ما انحفظ. تأكد من الإنترنت وجرّب مرة ثانية.";
+    }
+  } },
+    el("div", { class: "sheet__head" },
+      el("h2", { id: "cat-h", style: "font-size: var(--text-2xl)" }, "نوع جديد"),
+      el("button", { class: "icon-btn", type: "button", "aria-label": "رجوع", onclick: onCancel }, icon("i-x"))),
+    el("div", { class: "cat-preview", "aria-hidden": "true" }, prevIcon, prevName),
+    el("div", { class: "field" }, el("label", { for: "c-name" }, "اسم النوع"), nameIn, err,
+      ideas.length ? el("div", { class: "filters", role: "group", "aria-label": "أفكار" }, ideas.map(([n, ic]) =>
+        el("button", { class: "chip", type: "button", onclick: () => { nameIn.value = n; setPic(ic); err.hidden = true; } }, icon("c-" + ic), n))) : null),
+    el("fieldset", { class: "field" }, el("legend", {}, "اختر صورة"), pics),
+    el("p", { class: "hint" }, "النوع يظهر لكل العائلة، وتقدرون تشيلونه بعدين من صفحة «العائلة»."),
+    save,
+  );
+}
+
+function openCatSheet() {
+  if (!S.budgetId || sheet) return;
+  lastFocus = document.activeElement;
+  sheet = el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "cat-h", onkeydown: trapKeys }, catEditor(closeAdd, closeAdd));
+  $("#scrim").hidden = false;
+  document.body.append(sheet);
+  document.body.style.overflow = "hidden";
+  sheet.querySelector("input").focus();
+}
+
+function catsTile() {
+  const mine = customCats().filter((c) => !c.archived);
+  const used = byCat(txIn(monthInfo(0).key));
+  const archive = async (c, on) => {
+    const next = (S.budget.cats || []).map((x) => (x.id === c.id ? { ...x, archived: on } : x));
+    try {
+      await S.store.setCats(S.budgetId, next);
+      if (on) toast(`شلنا «${c.name}» من القائمة. مصاريفه القديمة باقية.`, { label: "تراجع", fn: () => archive(c, false) }, 6000);
+    } catch (ex) { console.error(ex); toast("ما انحفظ. جرّب مرة ثانية."); }
+  };
+  return el("section", { class: "tile", "aria-labelledby": "cats-h" },
+    el("div", { class: "tile__head" }, el("h2", { id: "cats-h" }, "أنواع المصاريف"), el("span", { class: "soft small" }, "اللي أضفتوها")),
+    mine.length
+      ? el("ul", { class: "txs" }, mine.map((c) => el("li", { class: "tx tx--cat" },
+          catBadge(c),
+          el("span", { class: "tx__main" }, el("span", { class: "tx__title" }, c.name),
+            el("span", { class: "tx__meta" }, used.get(c.id) ? `هالشهر ${moneyText(used.get(c.id))}` : "ما انصرف عليه هالشهر")),
+          el("button", { class: "icon-btn", type: "button", "aria-label": `شيل نوع ${c.name}`, onclick: () => archive(c, true) }, icon("i-trash")))))
+      : el("p", { class: "muted" }, "أي شي تصرفون عليه وما له نوع (ورد، فلوس للأهل، صدقة…) أضيفوه هنا، ويظهر لكل العائلة."),
+    el("div", {}, el("button", { class: "btn", type: "button", onclick: openCatSheet }, icon("i-plus"), "أضف نوع")),
+  );
+}
+
 /* ------------------------------------------------------------ add sheet */
 
 let sheet = null, lastFocus = null;
@@ -721,6 +854,21 @@ function openAdd() {
     el("button", { class: "chip", type: "button", "aria-pressed": String(date === v), onclick: () => { date = v; dateIn.value = v; syncDate(); } }, label));
   const syncDate = () => dayBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(date === [today, yesterday][i])));
   const save = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "احفظ المصروف");
+
+  const catLabel = (c) => el("label", {}, el("input", { type: "radio", name: "cat", value: c.id }), catBadge(c), c.name);
+  const newBtn = el("button", { class: "cat-new", type: "button", onclick: () => {
+    // Swap the sheet to the category form; come back with the new one ticked.
+    const back = () => { sheet.replaceChildren(form); sheet.setAttribute("aria-labelledby", "add-h"); };
+    sheet.replaceChildren(catEditor((cat) => {
+      back();
+      const lbl = catLabel(cat);
+      (catGrid.querySelector('input[value="other"]')?.closest("label") || newBtn).before(lbl);
+      const r = lbl.querySelector("input"); r.checked = true; r.focus(); catErr.hidden = true;
+    }, () => { back(); newBtn.focus(); }));
+    sheet.setAttribute("aria-labelledby", "cat-h");
+    sheet.querySelector("input").focus();
+  } }, el("span", { class: "cat__icon cat__icon--new" }, icon("i-plus")), "نوع جديد");
+  const catGrid = el("div", { class: "cat-pick" }, pickerCats().map(catLabel), newBtn);
 
   const form = el("form", { class: "sheet__in", novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
@@ -749,9 +897,7 @@ function openAdd() {
       el("button", { class: "icon-btn", type: "button", "aria-label": "سكّر", onclick: closeAdd }, icon("i-x"))),
     el("div", { class: "field" }, el("label", { for: "a-amount" }, "كم؟"),
       el("div", { class: "amount-wrap" }, amount, el("span", { class: "unit" }, "ر.س")), amountErr),
-    el("fieldset", { class: "field", "aria-describedby": "a-cat-err" }, el("legend", {}, "وين راح؟"),
-      el("div", { class: "cat-pick" }, CATS.map((c) => el("label", {},
-        el("input", { type: "radio", name: "cat", value: c.id }), catIcon(c.id), c.name))), catErr),
+    el("fieldset", { class: "field", "aria-describedby": "a-cat-err" }, el("legend", {}, "وين راح؟"), catGrid, catErr),
     el("div", { class: "field" }, el("label", { for: "a-note" }, "ملاحظة (اختياري)"), note),
     el("div", { class: "field" }, el("span", { class: "small", style: "font-weight:700" }, "متى؟"),
       el("div", { class: "seg" }, dayBtns, el("label", { for: "a-date", class: "visually-hidden" }, "تاريخ ثاني"), dateIn)),

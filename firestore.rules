@@ -22,11 +22,13 @@ service cloud.firestore {
         && goodName(request.resource.data.name)
         && request.resource.data.monthlyLimit is number
         && request.resource.data.inviteCode is string && request.resource.data.inviteCode.size() >= 8;
-      // Members may rename the budget or change the monthly limit; the owner and code stay fixed.
+      // Members may rename the budget, change the monthly limit, or add/remove their own categories;
+      // the owner and code stay fixed.
       allow update: if isMember(bid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'monthlyLimit'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'monthlyLimit', 'cats'])
         && goodName(request.resource.data.name)
-        && request.resource.data.monthlyLimit is number;
+        && request.resource.data.monthlyLimit is number
+        && (!('cats' in request.resource.data) || (request.resource.data.cats is list && request.resource.data.cats.size() <= 40));
 
       match /members/{uid} {
         allow read: if isMember(bid);

@@ -162,7 +162,11 @@ main { max-width: var(--page); margin-inline: auto; padding-block: var(--space-l
 .tx { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-sm); padding-block: var(--space-sm); border-top: var(--rule-hair) solid var(--color-rule); }
 .tx__main { min-width: 0; display: grid; }
 .tx__title { font-weight: 600; overflow-wrap: anywhere; }
-.tx__meta { font-size: var(--text-sm); color: var(--color-muted); overflow-wrap: anywhere; }
+.tx__meta { font-size: var(--text-sm); color: var(--color-muted); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); margin-top: var(--space-3xs); }
+.tx--cat { grid-template-columns: 40px minmax(0, 1fr) auto; }
+/* who recorded it */
+.who { display: inline-flex; align-items: center; gap: var(--space-2xs); padding-block: var(--space-3xs); padding-inline: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); background: var(--color-paper-3); color: var(--color-ink-2); font-weight: 600; font-size: var(--text-xs); line-height: 1.2; white-space: nowrap; }
+.who__dot { inline-size: 18px; block-size: 18px; border-radius: 50%; display: grid; place-items: center; font-family: var(--font-display); font-size: var(--text-xs); line-height: 1; }
 .tx__amt { font-family: var(--font-display); font-weight: 500; font-size: var(--text-lg); }
 .icon-btn { inline-size: 40px; block-size: 40px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center; color: var(--color-muted); transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .icon-btn:hover { background: var(--color-over-soft); color: var(--color-over); }
@@ -219,6 +223,20 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .cat-pick label:has(:checked) { border-color: var(--color-accent); background: var(--color-accent-soft); box-shadow: inset 0 0 0 1px var(--color-accent); }
 .cat-pick label:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .cat-pick .cat__icon { inline-size: 38px; block-size: 38px; }
+.cat-new { display: grid; justify-items: center; gap: var(--space-2xs); padding: var(--space-sm) var(--space-2xs); border-radius: var(--radius-control); background: transparent; border: var(--rule-hair) dashed var(--color-muted); color: var(--color-ink-2); font: inherit; font-weight: 600; font-size: var(--text-sm); cursor: pointer; transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out); }
+.cat-new:hover { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.cat-new:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.cat__icon--new { inline-size: 38px; block-size: 38px; background: var(--color-paper-3); color: var(--color-accent); }
+/* new-category form */
+.cat-preview { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm); border-radius: var(--radius-control); background: var(--color-paper-3); }
+.cat__icon--big { inline-size: 52px; block-size: 52px; border-radius: 16px; }
+.cat__icon--big svg { inline-size: 26px; block-size: 26px; }
+.cat-preview__name { font-family: var(--font-display); font-weight: 600; font-size: var(--text-lg); overflow-wrap: anywhere; }
+.pic-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: var(--space-xs); }
+.pic-pick label { position: relative; display: grid; place-items: center; padding: var(--space-2xs); border-radius: var(--radius-control); border: var(--rule-hair) solid transparent; cursor: pointer; }
+.pic-pick input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.pic-pick label:has(:checked) { border-color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); background: var(--color-accent-soft); }
+.pic-pick label:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .seg { display: flex; gap: var(--space-xs); flex-wrap: wrap; align-items: center; }
 
 /* ---------- sheet (add expense) */
