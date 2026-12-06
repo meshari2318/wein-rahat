@@ -292,6 +292,7 @@ function render() {
   const r = route();
   const view = r === "list" ? viewList() : r === "family" ? viewFamily() : viewHome();
   main.replaceChildren(...(S.error ? [errorBar(), view] : [view]));
+  if (r === "home") maybeTour();
 }
 
 function errorBar() {
@@ -610,9 +611,94 @@ function viewFamily() {
     membersTile(),
     el("section", { class: "tile", "aria-labelledby": "set-h" }, el("h2", { id: "set-h" }, "الميزانية"), budgetForm),
     el("section", { class: "tile", "aria-labelledby": "acc-h" }, el("h2", { id: "acc-h" }, "أنت"), meForm,
+      el("div", {}, el("button", { class: "btn", type: "button", onclick: () => { location.hash = "#home"; setTimeout(startTour, 300); } }, "شرح التطبيق مرة ثانية")),
       el("div", {}, el("button", { class: "btn btn--danger", type: "button", onclick: () => { leaveBox.hidden = false; } }, isLive ? "اطلع من الميزانية" : "امسح التجربة وابدأ من جديد")),
       leaveBox),
   );
+}
+
+/* -------------------------------------------------------- first-time tour */
+
+const TOUR_KEY = "weinrahat.tour.v1";
+const TOUR = [
+  { sel: ".hero", title: "هذا أهم رقم", text: "كم تقدرون تصرفون اليوم. نقسم اللي باقي من ميزانية الشهر على الأيام الباقية، فيتحدث كل يوم." },
+  { sel: ".tab--add", title: "سجّل أي مصروف", text: "اضغط هنا، اكتب المبلغ، واختر وين راح. ثلاث ضغطات وخلاص." },
+  { sel: "#where-h", box: (n) => n.closest(".tile"), title: "وين راحت الفلوس؟", text: "هنا تشوفون أكثر شي تصرفون عليه هالشهر، وكم أخذ من المصروف." },
+  { sel: '.tab[data-route="family"]', title: "ادعُ العائلة", text: "من هنا ترسل رابط الدعوة بالواتساب، وكل واحد يسجّل مصاريفه من جواله وتشوفونها كلكم." },
+];
+let tour = null;
+
+function tourSeen() { try { return localStorage.getItem(TOUR_KEY) === "1"; } catch { return true; } }
+function markTourSeen() { try { localStorage.setItem(TOUR_KEY, "1"); } catch {} }
+function maybeTour() { if (!tour && !tourSeen() && !sheet) setTimeout(() => { if (route() === "home" && !tour && !tourSeen()) startTour(); }, 500); }
+
+function startTour() {
+  if (tour) return;
+  const catcher = el("div", { class: "tour-catcher" });
+  const ring = el("div", { class: "tour-ring", "aria-hidden": "true" });
+  const count = el("p", { class: "tour-count" });
+  const title = el("h2", { class: "tour-title", id: "tour-title" });
+  const text = el("p", { class: "tour-text" });
+  const dots = el("div", { class: "tour-dots", "aria-hidden": "true" }, TOUR.map(() => el("i")));
+  const next = el("button", { class: "btn btn--primary", type: "button", onclick: () => go(tour.i + 1) });
+  const skip = el("button", { class: "btn btn--quiet", type: "button", onclick: endTour }, "تخطَّ");
+  const card = el("div", { class: "tour-card", role: "dialog", "aria-modal": "true", "aria-labelledby": "tour-title",
+    onkeydown: (e) => { if (e.key === "Escape") endTour(); } },
+    count, title, text, el("div", { class: "tour-foot" }, dots, el("div", { class: "tour-btns" }, skip, next)));
+  document.body.append(catcher, ring, card);
+  tour = { i: 0, catcher, ring, card, raf: 0 };
+
+  const target = () => {
+    const step = TOUR[tour.i];
+    const n = document.querySelector(step.sel);
+    return n && step.box ? step.box(n) : n;
+  };
+  const place = () => {
+    if (!tour) return;
+    const n = target();
+    if (n) {
+      const r = n.getBoundingClientRect();
+      const pad = 8;
+      const radius = parseFloat(getComputedStyle(n).borderTopLeftRadius) || 14;
+      Object.assign(ring.style, { width: r.width + pad * 2 + "px", height: r.height + pad * 2 + "px", transform: `translate(${r.left - pad}px, ${r.top - pad}px)`, borderRadius: radius + pad + "px" });
+      const x1 = r.left - pad, y1 = r.top - pad, x2 = r.right + pad, y2 = r.bottom + pad;
+      tour.catcher.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x2}px ${y1}px, ${x2}px ${y2}px, ${x1}px ${y2}px, ${x1}px ${y1}px)`;
+      const cw = card.offsetWidth, ch = card.offsetHeight, vw = innerWidth, vh = innerHeight, gap = 10;
+      const below = y2 + gap, above = y1 - gap - ch;
+      const top = below + ch <= vh - 8 ? below : above >= 8 ? above : vh - ch - 8;
+      const left = Math.min(Math.max(12, r.left + r.width / 2 - cw / 2), vw - cw - 12);
+      card.style.transform = `translate(${left}px, ${top}px)`;
+    }
+    tour.raf = requestAnimationFrame(place);
+  };
+  const go = (i) => {
+    if (i >= TOUR.length) return endTour();
+    tour.i = i;
+    const step = TOUR[i];
+    count.textContent = `${i + 1} من ${TOUR.length}`;
+    title.textContent = step.title;
+    text.textContent = step.text;
+    next.textContent = i === TOUR.length - 1 ? "يلا نبدأ" : "التالي";
+    [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i));
+    const n = target();
+    if (n && !n.closest(".topbar")) {
+      const r = n.getBoundingClientRect();
+      if (r.top < 70 || r.bottom > innerHeight - 90) n.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }
+    card.classList.remove("in"); void card.offsetWidth; card.classList.add("in");
+    next.focus();
+  };
+  tour.raf = requestAnimationFrame(place);
+  go(0);
+}
+
+function endTour() {
+  if (!tour) return;
+  cancelAnimationFrame(tour.raf);
+  tour.catcher.remove(); tour.ring.remove(); tour.card.remove();
+  tour = null;
+  markTourSeen();
+  window.scrollTo({ top: 0 });
 }
 
 /* ------------------------------------------------------------ add sheet */
