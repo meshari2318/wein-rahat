@@ -186,6 +186,9 @@ main { max-width: var(--page); margin-inline: auto; padding-block: var(--space-l
 .icon-btn { inline-size: 40px; block-size: 40px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center; color: var(--color-muted); transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .icon-btn:hover { background: var(--color-over-soft); color: var(--color-over); }
 .icon-btn svg { inline-size: 18px; block-size: 18px; }
+.icon-btn--lock { opacity: 0.45; cursor: default; }
+.icon-btn--lock:hover { background: transparent; color: var(--color-muted); }
+.icon-btn--lock svg { inline-size: 15px; block-size: 15px; }
 .demo-tag { font-size: var(--text-xs); font-weight: 500; color: var(--color-muted); }
 
 .filters { display: flex; gap: var(--space-xs); flex-wrap: wrap; }

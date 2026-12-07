@@ -493,6 +493,13 @@ function recentTile(M) {
 const sortTx = (a, b) => (a.date === b.date ? (tsOf(b) - tsOf(a)) : a.date < b.date ? 1 : -1);
 function tsOf(t) { const c = t.createdAt; return typeof c === "number" ? c : c?.toMillis ? c.toMillis() : Date.now(); }
 
+// Only the person who recorded an expense may change or delete it.
+// (A fixed monthly expense belongs to whoever set it up, not the phone that happened to record it.)
+const ownerOf = (t) => t.setByUid || t.byUid;
+const canTouch = (t) => ownerOf(t) === me();
+function notYours(t) {
+  toast(`هذا المصروف سجّله ${memberName(ownerOf(t), t.byName)}. هو بس يقدر يعدّله أو يحذفه.`, null, 4500);
+}
 const forLabel = (t) => (t.forWho ? `لـ ${memberName(t.forWho, t.forName)}` : null);
 function txRow(t, withDay) {
   const c = catOf(t.cat);
@@ -502,17 +509,21 @@ function txRow(t, withDay) {
   const meta = [t.note ? c.name : null, withDay ? dayFmt.format(parseYmd(t.date)) : null, forLabel(t)].filter(Boolean).join("، ");
   return el("li", { class: "tx" },
     catIcon(t.cat),
-    el("button", { class: "tx__main tx__open", type: "button", "aria-label": `عدّل ${t.note || c.name} ${moneyText(t.amount)}`, onclick: () => openAdd({ edit: t }) },
+    el("button", { class: "tx__main tx__open", type: "button", "aria-label": canTouch(t) ? `عدّل ${t.note || c.name} ${moneyText(t.amount)}` : `${t.note || c.name} ${moneyText(t.amount)}، سجّله ${who}`,
+      onclick: () => (canTouch(t) ? openAdd({ edit: t }) : notYours(t)) },
       el("span", { class: "tx__title" }, t.note || c.name),
       el("span", { class: "tx__meta" }, whoTag(whoUid, who), meta ? el("span", {}, meta) : null,
         t.fixedId ? el("span", { class: "tag" }, "شهري") : null,
         t.editedByName ? el("span", { class: "tag tag--soft", title: `عدّله ${t.editedByName}` }, "معدّل") : null,
         t.demo ? el("span", { class: "demo-tag" }, "(مثال)") : null)),
     el("span", { class: "tx__amt" }, money(t.amount)),
-    el("button", { class: "icon-btn", type: "button", "aria-label": `احذف ${t.note || catOf(t.cat).name} ${moneyText(t.amount)}`, onclick: () => removeTx(t) }, icon("i-trash")));
+    canTouch(t)
+      ? el("button", { class: "icon-btn", type: "button", "aria-label": `احذف ${t.note || catOf(t.cat).name} ${moneyText(t.amount)}`, onclick: () => removeTx(t) }, icon("i-trash"))
+      : el("span", { class: "icon-btn icon-btn--lock", title: `سجّله ${who}`, "aria-hidden": "true" }, icon("i-lock")));
 }
 
 function removeTx(t) {
+  if (!canTouch(t)) return notYours(t);
   // Hide now, delete after the undo window closes.
   for (const [id, timer] of S.pendingDelete) { clearTimeout(timer); commitDelete(id); }
   const timer = setTimeout(() => commitDelete(t.id), 5000);
@@ -827,7 +838,9 @@ function fixedTile() {
           catIcon(f.cat),
           el("span", { class: "tx__main" }, el("span", { class: "tx__title" }, f.note || catOf(f.cat).name),
             el("span", { class: "tx__meta" }, el("span", {}, [`${moneyText(f.amount)}، يوم ${f.day} من كل شهر`, f.forWho ? `، لـ ${memberName(f.forWho, f.forName)}` : ""].join("")))),
-          el("button", { class: "icon-btn", type: "button", "aria-label": `وقّف ${f.note || catOf(f.cat).name}`, onclick: () => stop(f, true) }, icon("i-trash")))))
+          f.byUid === me()
+            ? el("button", { class: "icon-btn", type: "button", "aria-label": `وقّف ${f.note || catOf(f.cat).name}`, onclick: () => stop(f, true) }, icon("i-trash"))
+            : el("span", { class: "icon-btn icon-btn--lock", title: `أضافه ${memberName(f.byUid, f.byName)}`, "aria-hidden": "true" }, icon("i-lock")))))
       : el("p", { class: "muted" }, "الإيجار، فلوس الأهل، الفواتير… سجّلوها مرة، وتنسجل لحالها كل شهر في يومها عشان ما تنسونها."),
     el("div", {}, el("button", { class: "btn", type: "button", onclick: () => openAdd({ repeat: true }) }, icon("i-plus"), "أضف مصروف ثابت")),
   );
@@ -932,6 +945,7 @@ function openAdd(opts) {
   if (!S.budgetId || sheet) return;
   const o = opts && !(opts instanceof Event) ? opts : {};
   const edit = o.edit || null;
+  if (edit && !canTouch(edit)) return notYours(edit);
   lastFocus = document.activeElement;
   const today = ymd(new Date());
   const yesterday = ymd(new Date(Date.now() - 864e5));

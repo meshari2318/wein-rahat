@@ -52,11 +52,18 @@ service cloud.firestore {
             && (!('forWho' in t) || (t.forWho is string && t.forWho.size() <= 64))
             && (!('fixedId' in t) || (t.fixedId is string && t.fixedId.size() <= 40));
         }
-        allow read, delete: if isMember(bid);
+        // The person who recorded an expense owns it; for a fixed monthly one, whoever set it up.
+        function isOwner(d) {
+          return (d.get('setByUid', '') == '' && d.byUid == request.auth.uid)
+            || (d.get('setByUid', '') != '' && d.setByUid == request.auth.uid);
+        }
+        allow read: if isMember(bid);
+        allow delete: if isMember(bid) && isOwner(resource.data);
         allow create: if isMember(bid) && request.resource.data.byUid == request.auth.uid && goodTx(request.resource.data);
-        // Anyone in the family can fix an expense, but who recorded it never changes.
-        allow update: if isMember(bid) && goodTx(request.resource.data)
-          && request.resource.data.byUid == resource.data.byUid;
+        // Only its owner can fix it, and who recorded it never changes.
+        allow update: if isMember(bid) && isOwner(resource.data) && goodTx(request.resource.data)
+          && request.resource.data.byUid == resource.data.byUid
+          && request.resource.data.get('setByUid', '') == resource.data.get('setByUid', '');
       }
     }
   }
