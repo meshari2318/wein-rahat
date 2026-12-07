@@ -131,7 +131,7 @@ const S = {
   error: null,
   unsub: [],
   pendingDelete: new Map(), // id -> timer
-  listFilter: { month: 0, cat: null, who: "" },
+  listFilter: { month: 0, cat: null, who: "", forWho: "" },
 };
 const main = $("#main");
 const me = () => S.store?.uid;
@@ -331,6 +331,7 @@ function render() {
       el("div", { class: "skel skel--hero" }), el("div", { class: "skel" }), el("div", { class: "skel" })));
     return;
   }
+  ensureFixed();
   const r = route();
   const view = r === "list" ? viewList() : r === "family" ? viewFamily() : viewHome();
   main.replaceChildren(...(S.error ? [errorBar(), view] : [view]));
@@ -492,15 +493,21 @@ function recentTile(M) {
 const sortTx = (a, b) => (a.date === b.date ? (tsOf(b) - tsOf(a)) : a.date < b.date ? 1 : -1);
 function tsOf(t) { const c = t.createdAt; return typeof c === "number" ? c : c?.toMillis ? c.toMillis() : Date.now(); }
 
+const forLabel = (t) => (t.forWho ? `لـ ${memberName(t.forWho, t.forName)}` : null);
 function txRow(t, withDay) {
   const c = catOf(t.cat);
-  const who = memberName(t.byUid, t.byName);
-  const meta = [t.note ? c.name : null, withDay ? dayFmt.format(parseYmd(t.date)) : null].filter(Boolean).join("، ");
+  // A fixed monthly expense is recorded by whichever phone opens first; credit the person who set it up.
+  const whoUid = t.setByUid || t.byUid;
+  const who = memberName(whoUid, t.byName);
+  const meta = [t.note ? c.name : null, withDay ? dayFmt.format(parseYmd(t.date)) : null, forLabel(t)].filter(Boolean).join("، ");
   return el("li", { class: "tx" },
     catIcon(t.cat),
-    el("span", { class: "tx__main" },
+    el("button", { class: "tx__main tx__open", type: "button", "aria-label": `عدّل ${t.note || c.name} ${moneyText(t.amount)}`, onclick: () => openAdd({ edit: t }) },
       el("span", { class: "tx__title" }, t.note || c.name),
-      el("span", { class: "tx__meta" }, whoTag(t.byUid, who), meta ? el("span", {}, meta) : null, t.demo ? el("span", { class: "demo-tag" }, "(مثال)") : null)),
+      el("span", { class: "tx__meta" }, whoTag(whoUid, who), meta ? el("span", {}, meta) : null,
+        t.fixedId ? el("span", { class: "tag" }, "شهري") : null,
+        t.editedByName ? el("span", { class: "tag tag--soft", title: `عدّله ${t.editedByName}` }, "معدّل") : null,
+        t.demo ? el("span", { class: "demo-tag" }, "(مثال)") : null)),
     el("span", { class: "tx__amt" }, money(t.amount)),
     el("button", { class: "icon-btn", type: "button", "aria-label": `احذف ${t.note || catOf(t.cat).name} ${moneyText(t.amount)}`, onclick: () => removeTx(t) }, icon("i-trash")));
 }
@@ -528,7 +535,8 @@ function viewList() {
   let list = txIn(mi.key);
   const usedCats = [...new Set(list.map((t) => catOf(t.cat).id))];
   if (F.cat) list = list.filter((t) => catOf(t.cat).id === F.cat);
-  if (F.who) list = list.filter((t) => t.byUid === F.who);
+  if (F.who) list = list.filter((t) => (t.setByUid || t.byUid) === F.who);
+  if (F.forWho) list = list.filter((t) => (F.forWho === "house" ? !t.forWho : t.forWho === F.forWho));
   list.sort(sortTx);
 
   const groups = new Map();
@@ -538,6 +546,11 @@ function viewList() {
   const whoSel = el("select", { class: "select", id: "f-who", onchange: (e) => set({ who: e.target.value }) },
     el("option", { value: "" }, "الكل"),
     S.members.map((m) => el("option", { value: m.id, selected: F.who === m.id }, m.id === me() ? `${m.name} (أنت)` : m.name)));
+  const forSel = el("select", { class: "select", id: "f-for", onchange: (e) => set({ forWho: e.target.value }) },
+    el("option", { value: "" }, "الكل"),
+    el("option", { value: "house", selected: F.forWho === "house" }, "البيت كله"),
+    S.members.map((m) => el("option", { value: m.id, selected: F.forWho === m.id }, m.id === me() ? `${m.name} (أنت)` : m.name)));
+  const filtered = F.cat || F.who || F.forWho;
 
   return el("div", { class: "stack-page" },
     el("section", { class: "tile", "aria-labelledby": "list-h" },
@@ -550,7 +563,9 @@ function viewList() {
         el("button", { class: "chip", type: "button", "aria-pressed": String(!F.cat), onclick: () => set({ cat: null }) }, "كل الأنواع"),
         usedCats.map(catOf).map((c) =>
           el("button", { class: "chip", type: "button", "aria-pressed": String(F.cat === c.id), onclick: () => set({ cat: F.cat === c.id ? null : c.id }) }, icon("c-" + c.icon), c.name))),
-      el("div", { class: "seg" }, el("label", { for: "f-who", class: "small", style: "font-weight:700" }, "مين سجّل"), whoSel),
+      el("div", { class: "seg seg--filters" },
+        el("span", { class: "seg" }, el("label", { for: "f-who", class: "small", style: "font-weight:700" }, "مين سجّل"), whoSel),
+        el("span", { class: "seg" }, el("label", { for: "f-for", class: "small", style: "font-weight:700" }, "لمين"), forSel)),
       el("div", { class: "total-line" },
         el("span", { class: "muted" }, `${list.length} ${list.length > 2 && list.length <= 10 ? "مصاريف" : "مصروف"}`),
         el("b", {}, money(sum(list), { whole: true }))),
@@ -559,8 +574,8 @@ function viewList() {
             el("h2", { class: "day-head" }, el("span", {}, dayFmt.format(parseYmd(date))), el("span", {}, money(sum(items), { whole: true }))),
             el("ul", { class: "txs" }, items.map((t) => txRow(t, false))))))
         : el("div", { class: "empty" },
-            el("p", {}, F.cat || F.who ? "ما فيه مصاريف بهذا الاختيار." : `ما فيه مصاريف مسجلة في ${mi.name}.`),
-            F.cat || F.who ? el("button", { class: "btn", type: "button", onclick: () => set({ cat: null, who: "" }) }, "اعرض الكل")
+            el("p", {}, filtered ? "ما فيه مصاريف بهذا الاختيار." : `ما فيه مصاريف مسجلة في ${mi.name}.`),
+            filtered ? el("button", { class: "btn", type: "button", onclick: () => set({ cat: null, who: "", forWho: "" }) }, "اعرض الكل")
               : el("button", { class: "btn btn--primary", type: "button", onclick: openAdd }, icon("i-plus"), "أضف مصروف"))),
   );
 }
@@ -652,6 +667,8 @@ function viewFamily() {
       isLive ? el("p", { class: "soft small" }, "أي أحد معه الرابط يقدر ينضم، فأرسله لأهل البيت بس.")
         : el("p", { class: "soft small" }, "في وضع التجربة الرابط ما يشتغل لغيرك. يشتغل بعد ربط Firebase (الخطوات في docs/setup.md).")),
     membersTile(),
+    forTile(),
+    fixedTile(),
     catsTile(),
     el("section", { class: "tile", "aria-labelledby": "set-h" }, el("h2", { id: "set-h" }, "الميزانية"), budgetForm),
     el("section", { class: "tile", "aria-labelledby": "acc-h" }, el("h2", { id: "acc-h" }, "أنت"), meForm,
@@ -743,6 +760,77 @@ function endTour() {
   tour = null;
   markTourSeen();
   window.scrollTo({ top: 0 });
+}
+
+// Where the money went by person it was for ("for the house" vs each member).
+function forTile() {
+  const cur = monthInfo(0);
+  const list = txIn(cur.key);
+  const tagged = list.some((t) => t.forWho);
+  const totals = new Map([["", 0]]);
+  for (const t of list) totals.set(t.forWho || "", (totals.get(t.forWho || "") || 0) + Number(t.amount));
+  const rows = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  const nameOf = (k) => (k ? memberName(k, list.find((t) => t.forWho === k)?.forName) : "البيت كله");
+  return el("section", { class: "tile", "aria-labelledby": "for-h" },
+    el("div", { class: "tile__head" }, el("h2", { id: "for-h" }, "لمين راحت؟"), el("span", { class: "soft small" }, `شهر ${cur.name}`)),
+    !tagged ? el("p", { class: "muted" }, "لما تسجّلون مصروف، اختاروا «لمين؟» (مثلاً لفهد أو للبيت كله)، ويبان هنا كم راح لكل واحد.") : null,
+    rows.length ? el("ul", { class: "people" }, rows.map(([k, amt]) => el("li", { class: "person" },
+      k ? el("span", { class: "avatar", "aria-hidden": "true", style: `background: oklch(88% 0.06 ${hueOf(k)}); color: oklch(32% 0.07 ${hueOf(k)})` }, initial(nameOf(k)))
+        : el("span", { class: "avatar", "aria-hidden": "true" }, icon("i-home")),
+      el("span", { class: "cat__name" }, nameOf(k)),
+      el("span", { class: "cat__amt" }, money(amt, { whole: true })),
+      el("span", { class: "cat__bar", "aria-hidden": "true" }, el("span", { style: `transform: scaleX(${amt / max})` }))))) : null);
+}
+
+/* ------------------------------------------------------ fixed monthly */
+
+const fixedItems = () => (Array.isArray(S.budget?.fixed) ? S.budget.fixed : [])
+  .filter((f) => f && typeof f.id === "string" && Number(f.amount) > 0 && !f.archived);
+
+// Records this month's fixed expenses once their day comes. The tx id is fixed per item and month,
+// so two phones opening at once still make one entry; the log stops a deleted one coming back.
+const fixedBusy = new Set();
+function ensureFixed() {
+  if (!S.loaded.budget || !S.loaded.tx) return;
+  const cur = monthInfo(0);
+  const day = new Date().getDate();
+  const log = S.budget.fixedLog || {};
+  for (const f of fixedItems()) {
+    const key = `${f.id}_${cur.key}`;
+    const d = Math.min(28, Math.max(1, Number(f.day) || 1));
+    if (fixedBusy.has(key) || (log[f.id] || "") >= cur.key || day < d) continue;
+    if (S.tx.some((t) => t.fixedId === f.id && t.date.startsWith(cur.key))) continue;
+    fixedBusy.add(key);
+    const tx = { amount: Number(f.amount), cat: String(f.cat || "other"), date: `${cur.key}-${pad(d)}`, byName: f.byName || "", setByUid: f.byUid || "", fixedId: f.id };
+    if (f.note) tx.note = f.note;
+    if (f.forWho) { tx.forWho = f.forWho; tx.forName = f.forName || ""; }
+    S.store.addFixedTx(S.budgetId, "fx_" + key, tx, f.id, cur.key).catch((e) => console.warn("fixed", e?.code || e));
+  }
+}
+
+function fixedTile() {
+  const items = fixedItems();
+  const stop = async (f, on) => {
+    const next = (S.budget.fixed || []).map((x) => (x.id === f.id ? { ...x, archived: on } : x));
+    try {
+      await S.store.setFixed(S.budgetId, next);
+      if (on) toast(`وقّفنا «${f.note || catOf(f.cat).name}». اللي انسجل قبل يبقى.`, { label: "تراجع", fn: () => stop(f, false) }, 6000);
+    } catch (ex) { console.error(ex); toast("ما انحفظ. جرّب مرة ثانية."); }
+  };
+  const total = items.reduce((a, f) => a + Number(f.amount), 0);
+  return el("section", { class: "tile", "aria-labelledby": "fixed-h" },
+    el("div", { class: "tile__head" }, el("h2", { id: "fixed-h" }, "مصاريف ثابتة كل شهر"),
+      items.length ? el("span", { class: "soft small" }, `${moneyText(total)} بالشهر`) : null),
+    items.length
+      ? el("ul", { class: "txs" }, items.map((f) => el("li", { class: "tx tx--cat" },
+          catIcon(f.cat),
+          el("span", { class: "tx__main" }, el("span", { class: "tx__title" }, f.note || catOf(f.cat).name),
+            el("span", { class: "tx__meta" }, el("span", {}, [`${moneyText(f.amount)}، يوم ${f.day} من كل شهر`, f.forWho ? `، لـ ${memberName(f.forWho, f.forName)}` : ""].join("")))),
+          el("button", { class: "icon-btn", type: "button", "aria-label": `وقّف ${f.note || catOf(f.cat).name}`, onclick: () => stop(f, true) }, icon("i-trash")))))
+      : el("p", { class: "muted" }, "الإيجار، فلوس الأهل، الفواتير… سجّلوها مرة، وتنسجل لحالها كل شهر في يومها عشان ما تنسونها."),
+    el("div", {}, el("button", { class: "btn", type: "button", onclick: () => openAdd({ repeat: true }) }, icon("i-plus"), "أضف مصروف ثابت")),
+  );
 }
 
 /* ------------------------------------------------------- category editor */
@@ -838,24 +926,36 @@ function catsTile() {
 
 let sheet = null, lastFocus = null;
 
-function openAdd() {
+// Opens the expense sheet. Called with nothing (or a click event) for a new expense,
+// { edit: tx } to fix one, or { repeat: true } to start a fixed monthly expense.
+function openAdd(opts) {
   if (!S.budgetId || sheet) return;
+  const o = opts && !(opts instanceof Event) ? opts : {};
+  const edit = o.edit || null;
   lastFocus = document.activeElement;
   const today = ymd(new Date());
   const yesterday = ymd(new Date(Date.now() - 864e5));
-  let date = today;
+  let date = edit ? edit.date : today;
+  let dupOk = false;
 
-  const amount = el("input", { class: "input num", id: "a-amount", inputmode: "decimal", autocomplete: "off", placeholder: "0", "aria-describedby": "a-amount-err" });
+  const amount = el("input", { class: "input num", id: "a-amount", inputmode: "decimal", autocomplete: "off", placeholder: "0", "aria-describedby": "a-amount-err", value: edit ? String(edit.amount) : null });
   const amountErr = el("p", { class: "err", id: "a-amount-err", hidden: true }, "اكتب المبلغ بالأرقام.");
   const catErr = el("p", { class: "err", id: "a-cat-err", hidden: true }, "اختر وين راح المبلغ.");
-  const note = el("input", { class: "input", id: "a-note", maxlength: "80", placeholder: "مثال: عشاء من البيك" });
-  const dateIn = el("input", { class: "input num", id: "a-date", type: "date", max: today, value: today, style: "max-width: 12rem", onchange: () => { date = dateIn.value || today; syncDate(); } });
+  const note = el("input", { class: "input", id: "a-note", maxlength: "80", placeholder: "مثال: عشاء من البيك", value: edit?.note || null });
+  const dateIn = el("input", { class: "input num", id: "a-date", type: "date", max: today, value: date, style: "max-width: 12rem", onchange: () => { date = dateIn.value || today; syncDate(); resetDup(); } });
   const dayBtns = [[today, "اليوم"], [yesterday, "أمس"]].map(([v, label]) =>
-    el("button", { class: "chip", type: "button", "aria-pressed": String(date === v), onclick: () => { date = v; dateIn.value = v; syncDate(); } }, label));
-  const syncDate = () => dayBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(date === [today, yesterday][i])));
-  const save = el("button", { class: "btn btn--primary btn--block", type: "submit" }, "احفظ المصروف");
+    el("button", { class: "chip", type: "button", "aria-pressed": String(date === v), onclick: () => { date = v; dateIn.value = v; syncDate(); resetDup(); } }, label));
+  const syncDate = () => {
+    dayBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(date === [today, yesterday][i])));
+    repeatHint.textContent = `ينسجل لحاله يوم ${Math.min(28, Number(date.slice(8)))} من كل شهر، وتقدرون توقفونه من صفحة «العائلة».`;
+  };
+  const saveLabel = edit ? "احفظ التعديل" : "احفظ المصروف";
+  const save = el("button", { class: "btn btn--primary btn--block", type: "submit" }, saveLabel);
 
-  const catLabel = (c) => el("label", {}, el("input", { type: "radio", name: "cat", value: c.id }), catBadge(c), c.name);
+  // Category grid (an archived category stays available when fixing an old expense).
+  const catLabel = (c) => el("label", {}, el("input", { type: "radio", name: "cat", value: c.id, checked: edit?.cat === c.id }), catBadge(c), c.name);
+  const cats = pickerCats();
+  if (edit && !cats.some((c) => c.id === edit.cat)) cats.splice(cats.length - 1, 0, catOf(edit.cat));
   const newBtn = el("button", { class: "cat-new", type: "button", onclick: () => {
     // Swap the sheet to the category form; come back with the new one ticked.
     const back = () => { sheet.replaceChildren(form); sheet.setAttribute("aria-labelledby", "add-h"); };
@@ -863,12 +963,45 @@ function openAdd() {
       back();
       const lbl = catLabel(cat);
       (catGrid.querySelector('input[value="other"]')?.closest("label") || newBtn).before(lbl);
-      const r = lbl.querySelector("input"); r.checked = true; r.focus(); catErr.hidden = true;
+      const r = lbl.querySelector("input"); r.checked = true; r.focus(); catErr.hidden = true; resetDup();
     }, () => { back(); newBtn.focus(); }));
     sheet.setAttribute("aria-labelledby", "cat-h");
     sheet.querySelector("input").focus();
   } }, el("span", { class: "cat__icon cat__icon--new" }, icon("i-plus")), "نوع جديد");
-  const catGrid = el("div", { class: "cat-pick" }, pickerCats().map(catLabel), newBtn);
+  const catGrid = el("div", { class: "cat-pick", onchange: () => resetDup() }, cats.map(catLabel), newBtn);
+
+  // For whom: the whole house, or one person.
+  const forNow = edit?.forWho || "";
+  const forOpts = [["", "البيت كله"], ...S.members.map((m) => [m.id, m.id === me() ? `${m.name} (أنا)` : m.name])];
+  const forPick = el("div", { class: "filters for-pick" }, forOpts.map(([v, label]) =>
+    el("label", { class: "chip" }, el("input", { type: "radio", name: "for", value: v, checked: v === forNow }), label)));
+
+  // Fixed monthly expense (new expenses only).
+  const repeat = el("input", { type: "checkbox", id: "a-repeat", checked: !!o.repeat });
+  const repeatHint = el("p", { class: "hint", id: "a-repeat-hint" });
+  const repeatBox = edit ? null : el("div", { class: "field" },
+    el("label", { class: "check", for: "a-repeat" }, repeat, el("span", {}, "يتكرر كل شهر (مثل الإيجار أو فلوس الأهل)")), repeatHint);
+
+  // Same amount, same day already recorded? Ask before counting it twice.
+  const dupBox = el("div", { class: "confirm dup", role: "alert", hidden: true });
+  const resetDup = () => { dupOk = false; dupBox.hidden = true; };
+  amount.addEventListener("input", resetDup);
+  const findDup = (amt, cat) => {
+    const same = visibleTx().filter((t) => t.id !== edit?.id && t.date === date && Math.abs(Number(t.amount) - amt) < 0.005);
+    return same.find((t) => t.cat === cat) || same[0] || null;
+  };
+  const showDup = (t) => {
+    const who = t.byUid === me() ? "أنت سجّلت" : `${memberName(t.byUid, t.byName)} سجّل`;
+    const when = t.date === today ? "اليوم" : t.date === yesterday ? "أمس" : dayFmt.format(parseYmd(t.date));
+    dupBox.replaceChildren(
+      el("p", {}, el("b", {}, "انتبه: "), `${who} ${moneyText(t.amount)} على «${catOf(t.cat).name}» ${when}${t.note ? ` (${t.note})` : ""}. هو نفس المصروف؟`),
+      el("div", { class: "row-actions" },
+        el("button", { class: "btn btn--primary", type: "button", onclick: () => { closeAdd(); toast("تمام، ما سجّلناه مرتين."); } }, "إيه نفسه، لا تسجّله"),
+        el("button", { class: "btn", type: "button", onclick: () => { dupOk = true; form.requestSubmit(); } }, "لا، مصروف ثاني")));
+    dupBox.hidden = false;
+    dupBox.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    dupBox.querySelector("button").focus();
+  };
 
   const form = el("form", { class: "sheet__in", novalidate: true, onsubmit: async (e) => {
     e.preventDefault();
@@ -879,30 +1012,60 @@ function openAdd() {
     catErr.hidden = !!cat;
     if (!amt) return amount.focus();
     if (!cat) return form.querySelector("input[name=cat]").focus();
+    const changedMoney = !edit || amt !== Number(edit.amount) || date !== edit.date;
+    const dup = changedMoney && !dupOk ? findDup(amt, cat) : null;
+    if (dup) return showDup(dup);
+
+    const forWho = form.querySelector("input[name=for]:checked")?.value || "";
+    const myName = memberName(me(), S.profile?.name);
+    const text = note.value.trim();
     save.disabled = true; save.textContent = "لحظة…";
-    const tx = { amount: amt, cat, date, byName: memberName(me(), S.profile?.name) };
-    if (note.value.trim()) tx.note = note.value.trim();
     try {
-      await S.store.addTx(S.budgetId, tx);
-      closeAdd();
-      toast(`انضاف ${moneyText(amt)} على ${catOf(cat).name}`);
+      if (edit) {
+        await S.store.updateTx(S.budgetId, edit.id, {
+          amount: amt, cat, date, note: text, forWho, forName: forWho ? memberName(forWho) : "",
+          editedByUid: me(), editedByName: myName,
+        });
+        closeAdd();
+        toast("انحفظ التعديل.");
+      } else {
+        const tx = { amount: amt, cat, date, byName: myName };
+        if (text) tx.note = text;
+        if (forWho) { tx.forWho = forWho; tx.forName = memberName(forWho); }
+        if (repeat.checked) {
+          const item = { id: "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), amount: amt, cat,
+            day: Math.min(28, Number(date.slice(8))), byUid: me(), byName: myName };
+          if (text) item.note = text;
+          if (forWho) { item.forWho = forWho; item.forName = tx.forName; }
+          tx.fixedId = item.id;
+          await S.store.addFixed(S.budgetId, item, date.slice(0, 7));
+        }
+        await S.store.addTx(S.budgetId, tx);
+        closeAdd();
+        toast(repeat.checked ? `انضاف ${moneyText(amt)}، وبينسجل كل شهر يوم ${Math.min(28, Number(date.slice(8)))}.` : `انضاف ${moneyText(amt)} على ${catOf(cat).name}`);
+      }
     } catch (ex) {
       console.error(ex);
-      save.disabled = false; save.textContent = "احفظ المصروف";
+      save.disabled = false; save.textContent = saveLabel;
       toast("ما انحفظ. تأكد من الإنترنت وجرّب مرة ثانية.");
     }
   } },
     el("div", { class: "sheet__head" },
-      el("h2", { id: "add-h", style: "font-size: var(--text-2xl)" }, "مصروف جديد"),
+      el("h2", { id: "add-h", style: "font-size: var(--text-2xl)" }, edit ? "عدّل المصروف" : o.repeat ? "مصروف ثابت كل شهر" : "مصروف جديد"),
       el("button", { class: "icon-btn", type: "button", "aria-label": "سكّر", onclick: closeAdd }, icon("i-x"))),
+    edit ? el("p", { class: "soft small" }, `سجّله ${memberName(edit.byUid, edit.byName)}${edit.editedByName ? `، وآخر من عدّله ${edit.editedByName}` : ""}.`) : null,
     el("div", { class: "field" }, el("label", { for: "a-amount" }, "كم؟"),
       el("div", { class: "amount-wrap" }, amount, el("span", { class: "unit" }, "ر.س")), amountErr),
     el("fieldset", { class: "field", "aria-describedby": "a-cat-err" }, el("legend", {}, "وين راح؟"), catGrid, catErr),
+    el("fieldset", { class: "field" }, el("legend", {}, "لمين؟"), forPick),
     el("div", { class: "field" }, el("label", { for: "a-note" }, "ملاحظة (اختياري)"), note),
     el("div", { class: "field" }, el("span", { class: "small", style: "font-weight:700" }, "متى؟"),
       el("div", { class: "seg" }, dayBtns, el("label", { for: "a-date", class: "visually-hidden" }, "تاريخ ثاني"), dateIn)),
+    repeatBox,
+    dupBox,
     save,
   );
+  syncDate();
 
   sheet = el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "add-h", onkeydown: trapKeys }, form);
   $("#scrim").hidden = false;

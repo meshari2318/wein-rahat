@@ -22,13 +22,15 @@ service cloud.firestore {
         && goodName(request.resource.data.name)
         && request.resource.data.monthlyLimit is number
         && request.resource.data.inviteCode is string && request.resource.data.inviteCode.size() >= 8;
-      // Members may rename the budget, change the monthly limit, or add/remove their own categories;
-      // the owner and code stay fixed.
+      // Members may rename the budget, change the monthly limit, keep the family's own categories
+      // and fixed monthly expenses; the owner and code stay fixed.
       allow update: if isMember(bid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'monthlyLimit', 'cats'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'monthlyLimit', 'cats', 'fixed', 'fixedLog'])
         && goodName(request.resource.data.name)
         && request.resource.data.monthlyLimit is number
-        && (!('cats' in request.resource.data) || (request.resource.data.cats is list && request.resource.data.cats.size() <= 40));
+        && (!('cats' in request.resource.data) || (request.resource.data.cats is list && request.resource.data.cats.size() <= 40))
+        && (!('fixed' in request.resource.data) || (request.resource.data.fixed is list && request.resource.data.fixed.size() <= 40))
+        && (!('fixedLog' in request.resource.data) || request.resource.data.fixedLog is map);
 
       match /members/{uid} {
         allow read: if isMember(bid);
@@ -46,11 +48,15 @@ service cloud.firestore {
           return t.amount is number && t.amount > 0 && t.amount < 10000000
             && t.cat is string && t.cat.size() <= 20
             && t.date is string && t.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-            && (!('note' in t) || (t.note is string && t.note.size() <= 80));
+            && (!('note' in t) || (t.note is string && t.note.size() <= 80))
+            && (!('forWho' in t) || (t.forWho is string && t.forWho.size() <= 64))
+            && (!('fixedId' in t) || (t.fixedId is string && t.fixedId.size() <= 40));
         }
         allow read, delete: if isMember(bid);
         allow create: if isMember(bid) && request.resource.data.byUid == request.auth.uid && goodTx(request.resource.data);
-        allow update: if isMember(bid) && goodTx(request.resource.data);
+        // Anyone in the family can fix an expense, but who recorded it never changes.
+        allow update: if isMember(bid) && goodTx(request.resource.data)
+          && request.resource.data.byUid == resource.data.byUid;
       }
     }
   }

@@ -164,6 +164,21 @@ main { max-width: var(--page); margin-inline: auto; padding-block: var(--space-l
 .tx__title { font-weight: 600; overflow-wrap: anywhere; }
 .tx__meta { font-size: var(--text-sm); color: var(--color-muted); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xs); margin-top: var(--space-3xs); }
 .tx--cat { grid-template-columns: 40px minmax(0, 1fr) auto; }
+/* tap an expense to fix it */
+.tx__open { appearance: none; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: start; cursor: pointer; border-radius: var(--radius-control); }
+.tx__open:hover .tx__title { text-decoration: underline; text-decoration-color: var(--color-rule); text-underline-offset: 4px; }
+.tx__open:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; }
+.tag { display: inline-flex; align-items: center; padding-block: var(--space-3xs); padding-inline: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; font-size: var(--text-xs); line-height: 1.2; }
+.tag--soft { background: var(--color-paper-3); color: var(--color-muted); }
+/* for-whom chips are radios */
+.for-pick .chip { position: relative; cursor: pointer; }
+.for-pick input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.for-pick .chip:has(:checked) { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-paper-2); }
+.for-pick .chip:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.check { display: flex; align-items: center; gap: var(--space-sm); font-weight: 600; cursor: pointer; }
+.check input { inline-size: 22px; block-size: 22px; accent-color: var(--color-accent); flex: none; }
+.dup { border: var(--rule-hair) solid var(--color-over); }
+.seg--filters { flex-wrap: wrap; gap: var(--space-sm) var(--space-lg); }
 /* who recorded it */
 .who { display: inline-flex; align-items: center; gap: var(--space-2xs); padding-block: var(--space-3xs); padding-inline: var(--space-3xs) var(--space-xs); border-radius: var(--radius-pill); background: var(--color-paper-3); color: var(--color-ink-2); font-weight: 600; font-size: var(--text-xs); line-height: 1.2; white-space: nowrap; }
 .who__dot { inline-size: 18px; block-size: 18px; border-radius: 50%; display: grid; place-items: center; font-family: var(--font-display); font-size: var(--text-xs); line-height: 1; }
@@ -295,3 +310,4 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .tour-dots { display: flex; gap: 6px; }
 .tour-dots i { inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--color-rule); transition: background-color var(--dur-short) var(--ease-out), scale var(--dur-short) var(--ease-out); }
 .tour-dots i.on { background: var(--color-accent); scale: 1.35; }
+.avatar svg { inline-size: 20px; block-size: 20px; }

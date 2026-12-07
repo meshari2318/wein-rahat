@@ -4,9 +4,11 @@
 //
 // Firestore layout
 //   users/{uid}                 { name, budgetId }
-//   budgets/{bid}               { name, monthlyLimit, currency, inviteCode, ownerUid, createdAt, cats: [{ id, name, icon, hue, archived }] }
+//   budgets/{bid}               { name, monthlyLimit, currency, inviteCode, ownerUid, createdAt, cats: [{ id, name, icon, hue, archived }],
+//                                 fixed: [{ id, amount, cat, day, note, forWho, forName, byUid, byName, archived }], fixedLog: { fixedId: "YYYY-MM" } }
 //   budgets/{bid}/members/{uid} { name, code, joinedAt }
-//   budgets/{bid}/tx/{tid}      { amount, cat, note, date: "YYYY-MM-DD", byUid, byName, createdAt }
+//   budgets/{bid}/tx/{tid}      { amount, cat, note, date: "YYYY-MM-DD", byUid, byName, createdAt,
+//                                 forWho, forName, fixedId, setByUid, editedByUid, editedByName, editedAt }
 
 import { firebaseConfig } from "./config.js";
 
@@ -89,6 +91,19 @@ async function firebaseStore() {
     async setCats(bid, cats) {
       await fs.updateDoc(d("budgets", bid), { cats });
     },
+    async addFixed(bid, item, month) {
+      await fs.updateDoc(d("budgets", bid), { fixed: fs.arrayUnion(item), [`fixedLog.${item.id}`]: month });
+    },
+    async setFixed(bid, fixed) {
+      await fs.updateDoc(d("budgets", bid), { fixed });
+    },
+    async addFixedTx(bid, id, tx, fixedId, month) {
+      await fs.setDoc(d("budgets", bid, "tx", id), { ...tx, byUid: uid, createdAt: fs.serverTimestamp() });
+      await fs.updateDoc(d("budgets", bid), { [`fixedLog.${fixedId}`]: month });
+    },
+    async updateTx(bid, id, patch) {
+      await fs.updateDoc(d("budgets", bid, "tx", id), { ...patch, editedAt: fs.serverTimestamp() });
+    },
     watchBudget(bid, cb, onErr) {
       return fs.onSnapshot(d("budgets", bid), (s) => cb(s.exists() ? { id: s.id, ...s.data() } : null), onErr);
     },
@@ -153,6 +168,17 @@ function localStore() {
     async updateBudget(bid, patch) { Object.assign(b(bid).info, patch); save(); },
     async addCat(bid, cat) { b(bid).info = { ...b(bid).info, cats: [...(b(bid).info.cats || []), cat] }; save(); },
     async setCats(bid, cats) { b(bid).info = { ...b(bid).info, cats }; save(); },
+    async addFixed(bid, item, month) {
+      const i = b(bid).info;
+      b(bid).info = { ...i, fixed: [...(i.fixed || []), item], fixedLog: { ...(i.fixedLog || {}), [item.id]: month } }; save();
+    },
+    async setFixed(bid, fixed) { b(bid).info = { ...b(bid).info, fixed }; save(); },
+    async addFixedTx(bid, id, tx, fixedId, month) {
+      const i = b(bid).info;
+      if (!b(bid).tx[id]) b(bid).tx[id] = { ...tx, byUid: uid, createdAt: Date.now() };
+      b(bid).info = { ...i, fixedLog: { ...(i.fixedLog || {}), [fixedId]: month } }; save();
+    },
+    async updateTx(bid, id, patch) { b(bid).tx[id] = { ...b(bid).tx[id], ...patch, editedAt: Date.now() }; save(); },
     watchBudget(bid, cb) { return watch(() => cb(b(bid) ? { id: bid, ...b(bid).info } : null)); },
     watchMembers(bid, cb) {
       return watch(() => cb(b(bid) ? Object.entries(b(bid).members).map(([id, m]) => ({ id, name: m.name })) : []));
